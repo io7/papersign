@@ -14,6 +14,7 @@ import type {
   EvidenceStoredFile,
   EvidenceRecord,
 } from "../shared/evidence.js";
+import type { ManifestSignature } from "./evidence-signature-core.js";
 
 export const evidenceRecords = pgTable(
   "evidence_record",
@@ -55,6 +56,20 @@ export const evidenceTimestamps = pgTable("document_evidence_timestamp", {
   manifestSha256: text("manifest_sha256").notNull(),
   fileKey: text("file_key").notNull(),
   sha256: text("sha256").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/** The post-quantum signature over a completed record's manifest fingerprint. */
+export const evidenceSignatures = pgTable("document_evidence_signature", {
+  documentId: text("document_id")
+    .primaryKey()
+    .references(() => documents.id),
+  manifestSha256: text("manifest_sha256").notNull(),
+  algorithm: text("algorithm").notNull(),
+  keyId: text("key_id").notNull(),
+  body: jsonb("body").$type<ManifestSignature>().notNull(),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

@@ -18,8 +18,18 @@ import {
   requestEvidenceTimestamp,
   processPendingEvidenceTimestamp,
 } from "./evidence-timestamp.js";
+import {
+  evidenceSigningKey,
+  signEvidenceManifest,
+} from "./evidence-signature.js";
 import { reportError, setAlertSource } from "./alerts.js";
 setAlertSource("worker");
+// Fail at start, not at the first completed record, if the key is unusable.
+const signingKey = evidenceSigningKey();
+if (signingKey)
+  console.log(
+    `Evidence manifests are signed with ${signingKey.algorithm}, key id ${signingKey.keyId}.`,
+  );
 await startQueue();
 await queue.work<{ exportId: string }>(
   "pdf-export",
@@ -105,6 +115,13 @@ await queue.work<{ exportId: string }>(
                   record.documentId,
                   evidence.receipt.manifestSha256,
                   config.EVIDENCE_TIMESTAMP_POLICY,
+                );
+              if (signingKey)
+                await signEvidenceManifest(
+                  tx,
+                  record.documentId,
+                  evidence.receipt.manifestSha256,
+                  signingKey,
                 );
             }
           }

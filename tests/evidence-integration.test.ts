@@ -29,7 +29,13 @@ import {
   processPendingEvidenceTimestamp,
 } from "../server/evidence-timestamp.js";
 import { verifyEvidenceTimestamp } from "../server/evidence-timestamp-core.js";
-import { evidenceTimestamps } from "../server/evidence-schema.js";
+import {
+  evidenceSignatures,
+  evidenceTimestamps,
+} from "../server/evidence-schema.js";
+import { signEvidenceManifest } from "../server/evidence-signature.js";
+import { loadEvidenceSigningKey } from "../server/evidence-signature-core.js";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   createSealPkiFixture,
   fixturePolicyOid,
@@ -52,6 +58,9 @@ describe.skipIf(!integration)("durable evidence integration", () => {
       await db
         .delete(evidenceTimestamps)
         .where(eq(evidenceTimestamps.documentId, documentId));
+      await db
+        .delete(evidenceSignatures)
+        .where(eq(evidenceSignatures.documentId, documentId));
       await db
         .delete(evidenceRecords)
         .where(eq(evidenceRecords.documentId, documentId));
@@ -391,6 +400,37 @@ describe.skipIf(!integration)("durable evidence integration", () => {
     expect((await completedEvidence(documentId)).timestamp.state).toBe(
       "available",
     );
+    // The post-quantum manifest signature: once per record, never for another manifest.
+    const signingKey = loadEvidenceSigningKey(
+      (
+        generateKeyPairSync as unknown as (type: string) => {
+          privateKey: KeyObject;
+        }
+      )("ml-dsa-65").privateKey.export({ format: "pem", type: "pkcs8" }),
+    );
+    const firstSignature = await db.transaction((tx) =>
+      signEvidenceManifest(tx, documentId, fingerprint, signingKey),
+    );
+    expect(firstSignature.created).toBe(true);
+    const repeatedSignature = await db.transaction((tx) =>
+      signEvidenceManifest(tx, documentId, fingerprint, signingKey),
+    );
+    expect(repeatedSignature.created).toBe(false);
+    expect(repeatedSignature.row.body.signature).toBe(
+      firstSignature.row.body.signature,
+    );
+    await expect(
+      db.transaction((tx) =>
+        signEvidenceManifest(tx, documentId, "a".repeat(64), signingKey),
+      ),
+    ).rejects.toThrow("different manifest");
+    const signedAudit = await db
+      .select()
+      .from(audit)
+      .where(eq(audit.documentId, documentId));
+    expect(
+      signedAudit.filter((row) => row.event === "evidence_manifest_signed"),
+    ).toHaveLength(1);
     const archive = await buildEvidenceArchive(documentId),
       chunks: Buffer[] = [];
     for await (const chunk of archive.stream) chunks.push(Buffer.from(chunk));
@@ -402,8 +442,17 @@ describe.skipIf(!integration)("durable evidence integration", () => {
       directory,
       archive.receipt.manifestSha256,
       acceptance.hash,
+      signingKey.keyId,
     );
     expect(verified.outcome).toBe("owner-signed");
+    expect(verified.signature).toMatchObject({
+      algorithm: "ml-dsa-65",
+      keyId: signingKey.keyId,
+      keyMatched: true,
+    });
+    expect(await readFile(join(directory, "report.txt"), "utf8")).toContain(
+      `Signing key id: ${signingKey.keyId}`,
+    );
     const restoredTimestamp = JSON.parse(
       await readFile(join(directory, "timestamp.json"), "utf8"),
     );
@@ -426,6 +475,8 @@ describe.skipIf(!integration)("durable evidence integration", () => {
         directory,
         "--receipt",
         archive.receipt.manifestSha256,
+        "--signing-key-id",
+        signingKey.keyId,
       ],
       { env: { ...process.env, NODE_OPTIONS: "" } },
     );

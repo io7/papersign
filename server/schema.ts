@@ -262,6 +262,10 @@ export const serviceHeartbeats = pgTable("service_heartbeat", {
   name: text("name").primaryKey(),
   updatedAt: time("updated_at").notNull().defaultNow(),
 });
-export { evidenceRecords, evidenceTimestamps } from "./evidence-schema.js";
+export {
+  evidenceRecords,
+  evidenceTimestamps,
+  evidenceSignatures,
+} from "./evidence-schema.js";
 export { signerVerifications } from "./signer-verification-schema.js";
 export { twoFactor } from "./account-security-schema.js";

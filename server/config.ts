@@ -55,6 +55,9 @@ const env = z
     BACKUP_FILE: z.string().default("/var/lib/postgresql/papersign.dump"),
     ALERT_WEBHOOK_URL: z.string().url().optional(),
     EVIDENCE_TIMESTAMP_POLICY: z.string().startsWith("/").optional(),
+    // Optional: an ML-DSA or SLH-DSA private key (PKCS#8 PEM). The worker signs
+    // each completed record's manifest with it. See docs/signing-evidence.md.
+    EVIDENCE_SIGNING_KEY: z.string().startsWith("/").optional(),
     SEAL_SOCKET: z.string().startsWith("/").optional(),
     SEAL_POLICY_ID: z
       .string()

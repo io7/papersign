@@ -4,7 +4,12 @@ import { promisify } from "node:util";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
+import {
+  loadEvidenceSigningKey,
+  signManifestFingerprint,
+  verifyManifestSignature,
+} from "../server/evidence-signature-core.js";
 import {
   canonicalJson,
   createReceipt,
@@ -298,5 +303,145 @@ describe("portable signing evidence", () => {
     expect(extracted.stdout).toBe(bytes.toString());
     expect(() => tarHeader("../unsafe", 1)).toThrow("Invalid archive member");
     expect((await readFile(tar)).length % 512).toBe(0);
+  });
+});
+
+function pqKey(algorithm = "ml-dsa-65") {
+  const { privateKey } = (
+    generateKeyPairSync as unknown as (type: string) => {
+      privateKey: KeyObject;
+    }
+  )(algorithm);
+  return loadEvidenceSigningKey(
+    privateKey.export({ format: "pem", type: "pkcs8" }),
+  );
+}
+async function signedDirectory(algorithm?: string) {
+  const data = await directory();
+  const key = pqKey(algorithm);
+  const fingerprint = createReceipt(data.manifest).manifestSha256;
+  const signature = signManifestFingerprint(key, {
+    documentId: data.manifest.document.id,
+    manifestSha256: fingerprint,
+    signedAt: new Date("2026-12-03T09:00:00.000Z"),
+  });
+  await writeFile(join(data.dir, "signature.json"), canonicalJson(signature));
+  return { ...data, key, fingerprint, signature };
+}
+
+describe("post-quantum manifest signature", () => {
+  it("signs the receipt fingerprint with ML-DSA and verify.mjs checks it offline", async () => {
+    const { dir, key, fingerprint } = await signedDirectory();
+    const result = await verifyEvidenceDirectory(
+      dir,
+      fingerprint,
+      undefined,
+      key.keyId,
+    );
+    expect(result.signature).toMatchObject({
+      algorithm: "ml-dsa-65",
+      keyId: key.keyId,
+      keyMatched: true,
+    });
+    const offline = await execute(
+      process.execPath,
+      [
+        join(dir, "verify.mjs"),
+        dir,
+        "--receipt",
+        fingerprint,
+        "--signing-key-id",
+        key.keyId,
+      ],
+      { env: { ...process.env, NODE_OPTIONS: "" } },
+    );
+    expect(offline.stdout).toContain(
+      "Post-quantum manifest signature (ml-dsa-65",
+    );
+    expect(offline.stdout).toContain("The supplied signing key id matches.");
+    await expect(
+      execute(
+        process.execPath,
+        [join(dir, "verify.mjs"), dir, "--signing-key-id", "0".repeat(64)],
+        { env: { ...process.env, NODE_OPTIONS: "" } },
+      ),
+    ).rejects.toMatchObject({ code: 1 });
+  });
+  it("accepts SLH-DSA keys too", async () => {
+    const { dir, key } = await signedDirectory("slh-dsa-sha2-128f");
+    expect((await verifyEvidenceDirectory(dir)).signature).toMatchObject({
+      algorithm: "slh-dsa-sha2-128f",
+      keyId: key.keyId,
+      keyMatched: false,
+    });
+  });
+  it("refuses RSA, elliptic-curve and Ed25519 signing keys", () => {
+    for (const [type, options] of [
+      ["rsa", { modulusLength: 2048 }],
+      ["ec", { namedCurve: "P-256" }],
+      ["ed25519", {}],
+    ] as const) {
+      const { privateKey } = generateKeyPairSync(
+        type as "rsa",
+        options as { modulusLength: number },
+      );
+      expect(() =>
+        loadEvidenceSigningKey(
+          privateKey.export({ format: "pem", type: "pkcs8" }),
+        ),
+      ).toThrow("must be ML-DSA or SLH-DSA");
+    }
+    expect(() => loadEvidenceSigningKey("not a key")).toThrow("PKCS#8");
+  });
+  it("rejects a changed signature, another record's signature and a swapped key", async () => {
+    const { dir, signature, key, fingerprint, manifest } =
+      await signedDirectory();
+    const expected = {
+      documentId: manifest.document.id,
+      manifestSha256: fingerprint,
+    };
+    const flipped = Buffer.from(signature.signature, "base64");
+    flipped[10] ^= 1;
+    expect(() =>
+      verifyManifestSignature(
+        { ...signature, signature: flipped.toString("base64") },
+        expected,
+      ),
+    ).toThrow("not valid");
+    const otherRecord = signManifestFingerprint(key, {
+      documentId: manifest.document.id,
+      manifestSha256: "b".repeat(64),
+      signedAt: new Date(),
+    });
+    await writeFile(join(dir, "signature.json"), canonicalJson(otherRecord));
+    await expect(verifyEvidenceDirectory(dir)).rejects.toThrow(
+      "different record",
+    );
+    const other = pqKey();
+    expect(() =>
+      verifyManifestSignature(
+        { ...signature, publicKey: other.publicKeyDer.toString("base64") },
+        expected,
+      ),
+    ).toThrow("key id does not match");
+    expect(() =>
+      verifyManifestSignature(
+        {
+          ...signature,
+          publicKey: other.publicKeyDer.toString("base64"),
+          keyId: other.keyId,
+        },
+        expected,
+      ),
+    ).toThrow("not valid");
+    expect(() =>
+      verifyManifestSignature({ ...signature, algorithm: "ed25519" }, expected),
+    ).toThrow("post-quantum algorithm");
+  });
+  it("fails when a signing key id is supplied but the package has no signature", async () => {
+    const { dir } = await directory();
+    await expect(
+      verifyEvidenceDirectory(dir, undefined, undefined, "a".repeat(64)),
+    ).rejects.toThrow("no post-quantum manifest signature");
   });
 });

@@ -7,6 +7,10 @@ import {
   hashEvidenceRecord,
   verifyEvidenceManifest,
 } from "./evidence-core.js";
+import {
+  verifyManifestSignature,
+  verifyManifestSignatureWithTools,
+} from "./evidence-signature-core.js";
 import type { EvidenceManifest, EvidenceReceipt } from "../shared/evidence.js";
 
 async function verifyDirectoryWithTools(
@@ -20,10 +24,12 @@ async function verifyDirectoryWithTools(
     createReceipt: typeof createReceipt;
     evidenceHash: typeof evidenceHash;
     verifyEvidenceManifest: typeof verifyEvidenceManifest;
+    verifyManifestSignature: typeof verifyManifestSignature;
   },
   directory: string,
   expectedReceipt?: string,
   expectedAcceptance?: string,
+  expectedSigningKeyId?: string,
 ) {
   const {
     readFile,
@@ -35,6 +41,7 @@ async function verifyDirectoryWithTools(
     createReceipt,
     evidenceHash,
     verifyEvidenceManifest,
+    verifyManifestSignature,
   } = tools;
   const root = await realpath(directory);
   const manifest = JSON.parse(
@@ -73,10 +80,32 @@ async function verifyDirectoryWithTools(
     if (bytes.length !== file.size || evidenceHash(bytes) !== file.sha256)
       throw new Error(`Evidence file changed: ${file.name}`);
   }
+  let signatureText: string | undefined;
+  try {
+    signatureText = await readFile(resolve(root, "signature.json"), "utf8");
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ENOENT") throw error;
+  }
+  if (expectedSigningKeyId !== undefined && signatureText === undefined)
+    throw new Error(
+      "This package has no post-quantum manifest signature to check against the supplied signing key id.",
+    );
+  const signature =
+    signatureText === undefined
+      ? undefined
+      : verifyManifestSignature(
+          JSON.parse(signatureText),
+          {
+            documentId: manifest.document.id,
+            manifestSha256: receipt.manifestSha256,
+          },
+          expectedSigningKeyId,
+        );
   return {
     receipt,
     filesVerified: manifest.files.length,
     outcome: manifest.outcome,
+    signature,
     independentlyMatched: Boolean(expectedReceipt || expectedAcceptance),
     anchorScope: expectedReceipt
       ? "complete-record"
@@ -90,6 +119,7 @@ export function verifyEvidenceDirectory(
   directory: string,
   expectedReceipt?: string,
   expectedAcceptance?: string,
+  expectedSigningKeyId?: string,
 ) {
   return verifyDirectoryWithTools(
     {
@@ -102,10 +132,12 @@ export function verifyEvidenceDirectory(
       createReceipt,
       evidenceHash,
       verifyEvidenceManifest,
+      verifyManifestSignature,
     },
     directory,
     expectedReceipt,
     expectedAcceptance,
+    expectedSigningKeyId,
   );
 }
 
@@ -114,7 +146,7 @@ export function offlineVerifierSource() {
   return `#!/usr/bin/env node
 import { readFile, lstat, realpath } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 const evidenceHash = bytes => createHash('sha256').update(bytes).digest('hex');
 // tsx preserves function names with this no-op helper during local development.
 const __name = (value) => value;
@@ -122,15 +154,21 @@ ${canonicalJson.toString()}
 ${hashEvidenceRecord.toString()}
 ${createReceipt.toString()}
 ${verifyEvidenceManifest.toString()}
+${verifyManifestSignatureWithTools.toString()}
 ${verifyDirectoryWithTools.toString()}
-const verifyEvidenceDirectory = (directory, receipt, acceptance) => verifyDirectoryWithTools({ readFile, lstat, realpath, resolve, sep, canonicalJson, createReceipt, evidenceHash, verifyEvidenceManifest }, directory, receipt, acceptance);
+const verifyManifestSignature = (signed, expected, keyId) => verifyManifestSignatureWithTools({ createHash, createPublicKey, verify, canonicalJson }, signed, expected, keyId);
+const verifyEvidenceDirectory = (directory, receipt, acceptance, signingKeyId) => verifyDirectoryWithTools({ readFile, lstat, realpath, resolve, sep, canonicalJson, createReceipt, evidenceHash, verifyEvidenceManifest, verifyManifestSignature }, directory, receipt, acceptance, signingKeyId);
 const args = process.argv.slice(2);
 const option = name => { const index = args.indexOf(name); if (index < 0) return undefined; if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error('Missing value for ' + name); return args[index + 1]; };
 try {
-  const result = await verifyEvidenceDirectory(args[0] && !args[0].startsWith('--') ? args[0] : '.', option('--receipt'), option('--acceptance'));
+  const result = await verifyEvidenceDirectory(args[0] && !args[0].startsWith('--') ? args[0] : '.', option('--receipt'), option('--acceptance'), option('--signing-key-id'));
   console.log('All ' + result.filesVerified + ' files, consent records and document bindings passed. Outcome: ' + result.outcome + '.');
   console.log('Receipt fingerprint: ' + result.receipt.manifestSha256);
   console.log(result.anchorScope === 'complete-record' ? 'The supplied independent receipt fingerprint matches the complete record.' : result.anchorScope === 'acceptance-only' ? 'The supplied acceptance fingerprint matches that acceptance; it does not anchor the later final PDF.' : 'No independent fingerprint supplied. These checks establish internal consistency only, not signer identity, operator authenticity or trusted time.');
+  if (result.signature) {
+    console.log('Post-quantum manifest signature (' + result.signature.algorithm + ', signed ' + result.signature.signedAt + ') is valid. Signing key id: ' + result.signature.keyId);
+    console.log(result.signature.keyMatched ? 'The supplied signing key id matches.' : 'Compare that key id with the one the operator publishes, or pass --signing-key-id <key id>.');
+  }
 } catch (error) { console.error('Verification FAILED: ' + error.message); process.exitCode = 1; }
 `;
 }

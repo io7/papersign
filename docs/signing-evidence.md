@@ -18,6 +18,8 @@ publishing the output. Stored downloads are checked against their hashes.
 
 The portable TAR contains `original.pdf`, the exact reviewed PDFs, the signature
 images, `final.pdf`, `manifest.json`, `receipt.json`, `report.txt` and `verify.mjs`.
+It also contains `signature.json` when the record has a post-quantum manifest
+signature.
 Cancellation and completion with revoked recipients remain distinguishable from
 everybody signing. The archive is streamed with standard POSIX ustar records;
 there is no archive dependency, compression service or Python runtime.
@@ -118,6 +120,61 @@ embedded in the archive are never automatically trusted. It reports that current
 revocation status and archival timestamp renewal have not been checked/provided;
 this is not a PAdES-LTA renewal system or a guarantee of indefinite cryptographic
 validity.
+
+## Post-quantum manifest signature
+
+A certificate seal on the PDF and an RFC 3161 timestamp are RSA or
+elliptic-curve signatures. A future attack on those algorithms could forge them.
+PaperSign can also sign each completed record with a post-quantum algorithm:
+ML-DSA (FIPS 204) or SLH-DSA (FIPS 205). That signature still holds if RSA and
+elliptic curves are broken. It uses Node's built-in cryptography and needs no
+provider, certificate or network access.
+
+Create a key once. The default is ML-DSA-65. SLH-DSA, for example
+`slh-dsa-sha2-256s`, relies on hash functions only and makes larger signatures:
+
+```sh
+node dist-server/scripts/evidence-signing-key.js generate /etc/papersign/evidence-signing-key.pem
+```
+
+The script never overwrites a file, writes the key with mode 0600 and prints the
+key id and the public key. Make the file readable by the worker's user only, and
+back it up with the database. Publish the key id where people who check records
+can find it independently, for example on your website. Then set
+`EVIDENCE_SIGNING_KEY` to the key's absolute path and restart the worker. The
+worker refuses to start if the key is unreadable or is not ML-DSA or SLH-DSA.
+`show <path>` prints the key id and public key again.
+
+From then on, the worker signs each newly completed record in the same
+transaction that finalizes it. To sign records that were completed earlier:
+
+```sh
+node dist-server/scripts/sign-evidence.js --all
+```
+
+The command signs one record when you give it a document id. It never replaces
+an existing signature.
+
+What is signed is the canonical JSON of the format name, document id, manifest
+fingerprint, algorithm, key id (SHA-256 of the public key) and signing time.
+The signature is stored next to the manifest, like a timestamp, so the receipt
+fingerprint does not change. The evidence package contains it as
+`signature.json`, with the public key. `verify.mjs` checks it offline:
+
+```sh
+node verify.mjs . --receipt <fingerprint> --signing-key-id <published key id>
+```
+
+Without `--signing-key-id`, the verifier prints the key id for you to compare.
+A key id inside the package proves nothing by itself, because anyone can make a
+key. The signature shows that the holder of the operator's key signed this
+manifest. It does not identify a participant, and its signing time comes from
+the PaperSign server, not from a trusted time source. Checking ML-DSA and
+SLH-DSA needs a Node.js release with those algorithms. Current Node.js 24
+releases have them.
+
+If you replace the key, records signed earlier keep their signature and old key
+id. Keep publishing old key ids that were used.
 
 ## Deletion and retained evidence
 
