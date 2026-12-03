@@ -375,6 +375,31 @@ async function firstRun() {
       "worker produced the completed record; PDF and evidence downloaded",
       `${signed.length} bytes`,
     );
+    // With EVIDENCE_SIGNING_KEY_ID set, the worker must have signed the record
+    // with that post-quantum key, and the package's verifier must say so.
+    const signingKeyId = process.env.EVIDENCE_SIGNING_KEY_ID;
+    if (signingKeyId) {
+      const unpacked = join(folder, "evidence");
+      await mkdir(unpacked);
+      await runFile("tar", [
+        "-xf",
+        join(folder, "evidence.tar"),
+        "-C",
+        unpacked,
+      ]);
+      const { stdout } = await runFile(
+        process.execPath,
+        [
+          join(unpacked, "verify.mjs"),
+          unpacked,
+          "--signing-key-id",
+          signingKeyId,
+        ],
+        { env: { ...process.env, NODE_OPTIONS: "" }, timeout: 120_000 },
+      );
+      assert.match(stdout, /The supplied signing key id matches\./, stdout);
+      pass("post-quantum manifest signature verified offline", signingKeyId);
+    }
 
     document = await json(
       await request(`/api/documents/${documentId}`, { cookie }),

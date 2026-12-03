@@ -15,6 +15,8 @@
     "shared/**/*.ts",
     "scripts/bootstrap-admin.ts",
     "scripts/delete-document.ts",
+    "scripts/evidence-signing-key.ts",
+    "scripts/sign-evidence.ts",
     "scripts/verify-evidence.ts",
     "scripts/verify-evidence-timestamp.ts",
     "scripts/timestamp-evidence.ts"

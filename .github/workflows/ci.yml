@@ -109,7 +109,15 @@ jobs:
             echo "SMTP_REQUIRE_TLS=false"
             echo "SMTP_FROM=PaperSign CI <papersign@example.test>"
             echo "PAPERSIGN_IMAGE=papersign:ci"
+            echo "EVIDENCE_SIGNING_KEY=/data/evidence-signing-key.pem"
           } > .env
+      # The worker refuses to start without the key, so it is created first.
+      - name: Create the evidence signing key
+        run: |
+          docker compose -f docker/compose.yaml run --rm --no-deps -T worker signing-key generate /data/evidence-signing-key.pem > signing-key.txt
+          key_id=$(sed -n 's/^Key id: //p' signing-key.txt)
+          test -n "$key_id"
+          echo "EVIDENCE_SIGNING_KEY_ID=$key_id" >> "$GITHUB_ENV"
       - name: Start the stack
         run: docker compose -f docker/compose.yaml up -d --wait --no-build
       - name: Smoke test

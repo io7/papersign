@@ -155,6 +155,19 @@ node dist-server/scripts/sign-evidence.js --all
 The command signs one record when you give it a document id. It never replaces
 an existing signature.
 
+With Docker Compose, keep the key in the data volume, which the worker can read
+and which you back up anyway. Run these in the `docker` folder:
+
+```sh
+docker compose run --rm --no-deps worker signing-key generate /data/evidence-signing-key.pem
+# set EVIDENCE_SIGNING_KEY=/data/evidence-signing-key.pem in .env, then:
+docker compose up -d
+docker compose exec worker papersign sign-evidence --all
+```
+
+A backup of the data volume then contains the private key. Store it as you
+store `.env`.
+
 What is signed is the canonical JSON of the format name, document id, manifest
 fingerprint, algorithm, key id (SHA-256 of the public key) and signing time.
 The signature is stored next to the manifest, like a timestamp, so the receipt

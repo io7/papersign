@@ -127,6 +127,8 @@ Run these in the `docker` folder.
 | First Admin | `docker compose exec web papersign bootstrap-admin --email EMAIL` |
 | Health checks with alerts | `docker compose run --rm web monitor` (schedule it with cron; set `ALERT_WEBHOOK_URL` and/or `ERROR_ALERT_EMAIL`) |
 | Test the error-alert email | `docker compose exec web papersign test-alert` (needs `ERROR_ALERT_EMAIL`) |
+| Create the post-quantum signing key | `docker compose run --rm --no-deps worker signing-key generate /data/evidence-signing-key.pem`, then set `EVIDENCE_SIGNING_KEY=/data/evidence-signing-key.pem` in `.env` and run `docker compose up -d` |
+| Sign records completed before the key | `docker compose exec worker papersign sign-evidence --all` |
 | List container commands | `docker compose run --rm web help` |
 
 ## Data and backups
