@@ -12,6 +12,7 @@ import {
   adminEvents,
   evidenceRecords,
   evidenceTimestamps,
+  evidenceSignatures,
   signerVerifications,
 } from "./schema.js";
 import { loadFile, removeFile, sha256 } from "./storage.js";
@@ -129,6 +130,9 @@ export async function applyDocumentDeletion(
     await tx
       .delete(evidenceTimestamps)
       .where(eq(evidenceTimestamps.documentId, documentId));
+    await tx
+      .delete(evidenceSignatures)
+      .where(eq(evidenceSignatures.documentId, documentId));
     await tx
       .delete(evidenceRecords)
       .where(eq(evidenceRecords.documentId, documentId));

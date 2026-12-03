@@ -78,6 +78,13 @@
       "when": 1793277923113,
       "tag": "0010_account_authenticator",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796284897247,
+      "tag": "0011_evidence_signature",
+      "breakpoints": true
     }
   ]
 }

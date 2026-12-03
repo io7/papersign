@@ -73,6 +73,10 @@ Upload a PDF, place a signature, and download a signed copy, optionally rasteriz
   organization certificate. Verification pins independently supplied trust roots
   and preserves supported full CRLs. A real provider must be configured and
   validated separately; no indefinite validity or archival renewal is promised.
+- An optional post-quantum signature (ML-DSA, FIPS 204, or SLH-DSA, FIPS 205)
+  over each completed record's manifest fingerprint uses Node's built-in
+  cryptography. It is the operator's signature, not a participant's or a trusted
+  time. Verifiers compare its key id with the key id the operator publishes.
 - Owner-requested deletion starts a recovery period, 30 days by default; prior
   Admin approval is an optional setting. There
   is no automatic expiry or purge. Permanent document deletion is an explicit,

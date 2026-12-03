@@ -7,6 +7,8 @@ import { eq } from "drizzle-orm";
 import { db } from "./db.js";
 import { evidenceTimestamps } from "./evidence-schema.js";
 import type { ManifestTimestamp } from "./evidence-timestamp-core.js";
+import { evidenceSignatureFor } from "./evidence-signature.js";
+import { verifyManifestSignature } from "./evidence-signature-core.js";
 
 function authenticationLine(auth: {
   method: string;
@@ -26,6 +28,7 @@ function authenticationLine(auth: {
 export function evidenceReport(
   manifest: EvidenceManifest,
   receipt: EvidenceReceipt,
+  signature?: { algorithm: string; keyId: string },
 ) {
   const lines = [
     "PaperSign signing record",
@@ -57,6 +60,17 @@ export function evidenceReport(
     "That check validates retained certificate/CRL evidence at the signed timestamp time.",
     "It does not check today's revocation status or provide archival timestamp renewal.",
     "",
+    ...(signature
+      ? [
+          `signature.json is a post-quantum signature (${signature.algorithm}) over the receipt`,
+          "fingerprint, made with the operator's key. verify.mjs checks it. It still holds if",
+          "RSA and elliptic-curve signatures, such as a PDF seal or a timestamp, are broken.",
+          `Signing key id: ${signature.keyId}`,
+          "Compare that key id with the one the operator publishes, or have verify.mjs do it:",
+          "  node verify.mjs . --receipt <fingerprint> --signing-key-id <published key id>",
+          "",
+        ]
+      : []),
   ];
   for (const record of manifest.records.filter(
     (record) => record.kind === "acceptance",
@@ -128,6 +142,22 @@ export async function buildEvidenceArchive(documentId: string) {
   // Fail before response headers if any immutable file has been corrupted.
   for (const file of evidence.files)
     await verifiedEvidenceFile(file.fileKey, file.sha256);
+  const signatureRow = await evidenceSignatureFor(documentId);
+  if (signatureRow) {
+    if (signatureRow.manifestSha256 !== evidence.receipt.manifestSha256)
+      throw new Error(
+        "The manifest signature belongs to a different evidence manifest.",
+      );
+    // Fail before response headers rather than ship a signature that fails offline.
+    verifyManifestSignature(
+      signatureRow.body,
+      {
+        documentId,
+        manifestSha256: evidence.receipt.manifestSha256,
+      },
+      signatureRow.keyId,
+    );
+  }
   const metadata = [
     { name: "manifest.json", bytes: evidence.manifestBytes },
     {
@@ -136,10 +166,17 @@ export async function buildEvidenceArchive(documentId: string) {
     },
     {
       name: "report.txt",
-      bytes: Buffer.from(evidenceReport(evidence.manifest, evidence.receipt)),
+      bytes: Buffer.from(
+        evidenceReport(evidence.manifest, evidence.receipt, signatureRow),
+      ),
     },
     { name: "verify.mjs", bytes: Buffer.from(offlineVerifierSource()) },
   ];
+  if (signatureRow)
+    metadata.push({
+      name: "signature.json",
+      bytes: Buffer.from(canonicalJson(signatureRow.body) + "\n"),
+    });
   const [timestampRow] = await db
     .select()
     .from(evidenceTimestamps)

@@ -9,6 +9,7 @@ try {
     args[0] ?? ".",
     option("--receipt"),
     option("--acceptance"),
+    option("--signing-key-id"),
   );
   console.log(JSON.stringify(result, null, 2));
   if (!result.independentlyMatched)

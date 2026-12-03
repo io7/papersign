@@ -99,6 +99,9 @@ restore and upgrades.
   in one step when signed in with an authenticator-confirmed session.
 - Optional standalone RFC 3161 timestamps of the evidence manifest, without an
   organization certificate. Provider configuration is separate from PDF sealing.
+- Optional post-quantum signature (ML-DSA or SLH-DSA) on each completed record's
+  evidence manifest. It still holds if RSA and elliptic curves are broken, and
+  the offline verifier checks it. See `docs/signing-evidence.md`.
 - Copyable signing links. Invitation emails have a complete preview and a
   separate send action. SMTP is required for email verification and recovery.
 - Admin section with account invitations, Admin/User roles, usage statistics,
