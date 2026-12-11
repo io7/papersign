@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-21T07:31:48Z",
+  "generatedAt": "2026-12-11T21:26:44Z",
   "title": "Design System: PaperSign",
   "extensions": {
     "colorMeta": {
@@ -44,6 +44,20 @@
           "oklch(65% 0.08392 169.13)",
           "oklch(80% 0.08392 169.13)",
           "oklch(95% 0.08392 169.13)"
+        ]
+      },
+      "focus-on-dark": {
+        "role": "primary",
+        "displayName": "Focus on dark green",
+        "tonalRamp": [
+          "oklch(15% 0.03256 155.34)",
+          "oklch(25% 0.03256 155.34)",
+          "oklch(35% 0.03256 155.34)",
+          "oklch(45% 0.03256 155.34)",
+          "oklch(55% 0.03256 155.34)",
+          "oklch(65% 0.03256 155.34)",
+          "oklch(80% 0.03256 155.34)",
+          "oklch(95% 0.03256 155.34)"
         ]
       },
       "ink": {
@@ -134,14 +148,14 @@
         "role": "neutral",
         "displayName": "Field edge",
         "tonalRamp": [
-          "oklch(15% 0.02330 151.57)",
-          "oklch(25% 0.02330 151.57)",
-          "oklch(35% 0.02330 151.57)",
-          "oklch(45% 0.02330 151.57)",
-          "oklch(55% 0.02330 151.57)",
-          "oklch(65% 0.02330 151.57)",
-          "oklch(80% 0.02330 151.57)",
-          "oklch(95% 0.02330 151.57)"
+          "oklch(15% 0.03100 154.89)",
+          "oklch(25% 0.03100 154.89)",
+          "oklch(35% 0.03100 154.89)",
+          "oklch(45% 0.03100 154.89)",
+          "oklch(55% 0.03100 154.89)",
+          "oklch(65% 0.03100 154.89)",
+          "oklch(80% 0.03100 154.89)",
+          "oklch(95% 0.03100 154.89)"
         ]
       },
       "button-line": {
@@ -586,7 +600,7 @@
       "refersTo": "input",
       "description": "A regular-weight value beneath a compact visible label.",
       "html": "<label class=\"ds-field\">Signature name<input class=\"ds-input\" type=\"text\" value=\"My signature\" maxlength=\"80\" autocomplete=\"off\"></label>",
-      "css": ".ds-field{display:flex;flex-direction:column;gap:7px;font-family:\"DM Sans Variable\", sans-serif;font-size:13px;font-weight:570;line-height:1.5;color:var(--ink,#243b32);}.ds-input{min-width:0;max-width:100%;border:1px solid #b9c8bc;border-radius:7px;background:#fff;color:var(--ink,#243b32);padding:10px 12px;font-family:\"DM Sans Variable\", sans-serif;font-size:15px;line-height:1.5;font-weight:400;caret-color:var(--green,#163f38);}.ds-input::placeholder{color:#66776c;}.ds-input:focus-visible{outline:3px solid var(--focus,#337e66);outline-offset:4px;}"
+      "css": ".ds-field{display:flex;flex-direction:column;gap:7px;font-family:\"DM Sans Variable\", sans-serif;font-size:13px;font-weight:570;line-height:1.5;color:var(--ink,#243b32);}.ds-input{min-width:0;max-width:100%;border:1px solid var(--field-line,#7a8e80);border-radius:7px;background:#fff;color:var(--ink,#243b32);padding:10px 12px;font-family:\"DM Sans Variable\", sans-serif;font-size:15px;line-height:1.5;font-weight:400;caret-color:var(--green,#163f38);}.ds-input::placeholder{color:#66776c;}.ds-input:focus-visible{outline:3px solid var(--focus,#337e66);outline-offset:4px;}"
     },
     {
       "name": "Workspace navigation",
@@ -594,7 +608,7 @@
       "refersTo": "navigation-link",
       "description": "The two source navigation links in their deep green desktop context.",
       "html": "<nav class=\"ds-navigation\" aria-label=\"Main navigation\"><a class=\"ds-nav-link ds-nav-current\" href=\"#documents\" aria-current=\"page\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/></svg>Documents</a><a class=\"ds-nav-link\" href=\"#signatures\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M13 21h8\"/><path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/></svg>My signatures</a></nav>",
-      "css": ".ds-navigation{display:flex;flex-direction:column;gap:8px;background:var(--green,#163f38);padding:22px;color:#fff;font-family:\"DM Sans Variable\", sans-serif;font-size:15px;line-height:1.5;}.ds-nav-link{display:flex;align-items:center;gap:12px;color:#d1dfd6;text-decoration:none;padding:12px 14px;border-radius:8px;font-weight:520;}.ds-nav-link svg{flex-shrink:0;}.ds-nav-link:hover{background:#235247;}.ds-nav-link.ds-nav-current{background:#346053;color:#fff;}.ds-nav-link:focus-visible{outline:3px solid var(--focus,#337e66);outline-offset:4px;}"
+      "css": ".ds-navigation{--focus:#cfe6d6;display:flex;flex-direction:column;gap:8px;background:var(--green,#163f38);padding:22px;color:#fff;font-family:\"DM Sans Variable\", sans-serif;font-size:15px;line-height:1.5;}.ds-nav-link{display:flex;align-items:center;gap:12px;color:#d1dfd6;text-decoration:none;padding:12px 14px;border-radius:8px;font-weight:520;}.ds-nav-link svg{flex-shrink:0;}.ds-nav-link:hover{background:#235247;}.ds-nav-link.ds-nav-current{background:#346053;color:#fff;}.ds-nav-link:focus-visible{outline:3px solid var(--focus,#cfe6d6);outline-offset:4px;}"
     },
     {
       "name": "Written status chips",
@@ -631,7 +645,23 @@
       "Flat bordered panels, with a soft shadow reserved for PDF paper.",
       "Responsive navigation that retains the signed-in account identity."
     ],
-    "rules": [],
+    "rules": [
+      {
+        "name": "The Paper First Rule",
+        "body": "Give actual documents white paper and a quiet green-gray surround; let the user's signature supply the expressive mark.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Face Rule",
+        "body": "Use the bundled DM Sans family for interface copy; keep handwritten expression inside actual signature content.",
+        "section": "typography"
+      },
+      {
+        "name": "The Paper Depth Rule",
+        "body": "Reserve the existing soft shadow for PDF paper; keep ordinary controls, library cards, and inspector panels flat.",
+        "section": "elevation"
+      }
+    ],
     "dos": [
       "Do retain the deep green shell, white document paper, and quiet green-gray work areas.",
       "Do show actual signature artwork with containment and preserve the complete stroke shape.",
