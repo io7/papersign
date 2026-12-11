@@ -90,6 +90,16 @@ export interface DocumentInfo {
   createdAt: string;
   updatedAt: string;
   invitations?: Invitation[];
+  /** In the document list, for documents waiting for signatures. */
+  signing?: SigningSummary;
+}
+export interface SigningSummary {
+  /** Active (not revoked) signers who have signed. */
+  signed: number;
+  /** Active (not revoked) signers. */
+  total: number;
+  /** Whose turn it is; expired when their link ran out and holds up the rest. */
+  current?: { name: string; expired: boolean };
 }
 export interface ExportInfo {
   id: string;

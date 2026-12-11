@@ -23,6 +23,7 @@ import {
   signEvidenceManifest,
 } from "./evidence-signature.js";
 import { reportError, setAlertSource } from "./alerts.js";
+import { emailCompletion } from "./completion-mail.js";
 setAlertSource("worker");
 // Fail at start, not at the first completed record, if the key is unusable.
 const signingKey = evidenceSigningKey();
@@ -155,6 +156,20 @@ await queue.work<{ exportId: string }>(
             });
         });
         uncommittedFile = undefined;
+        // The final PDF is committed; tell the owner and the signers. A failed
+        // email is reported and never fails the export.
+        if (record.canonical)
+          await emailCompletion(record.documentId).catch((error) => {
+            console.error("Could not send the completion emails.");
+            void reportError(
+              "completion_email_failed",
+              "Could not send the completion emails",
+              {
+                documentId: record.documentId,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+          });
       } catch (error) {
         if (uncommittedFile) await removeFile(uncommittedFile);
         await db

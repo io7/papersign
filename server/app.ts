@@ -68,6 +68,7 @@ import {
   type DateStyle,
   type PlaceDateSettings,
 } from "../shared/place-date.js";
+import { signingSummaries, type SummaryRequest } from "./signing-summary.js";
 import { SIGNING_CONSENT } from "../shared/signing-consent.js";
 import {
   verificationStatus,
@@ -918,14 +919,33 @@ export async function buildApp() {
 
   app.get("/api/documents", async (req) => {
     const u = await actor(req);
-    return (
-      await db
-        .select()
-        .from(documents)
-        .where(and(eq(documents.userId, u.id), isNull(documents.deletedAt)))
-        .orderBy(desc(documents.updatedAt))
-        .limit(200)
-    ).map(publicDocument);
+    const list = await db
+      .select()
+      .from(documents)
+      .where(and(eq(documents.userId, u.id), isNull(documents.deletedAt)))
+      .orderBy(desc(documents.updatedAt))
+      .limit(200);
+    // Waiting documents say how far signing has come and whose turn it is.
+    const waiting = list
+      .filter((d) => d.status === "awaiting")
+      .map((d) => d.id);
+    let requests: SummaryRequest[] = [];
+    if (waiting.length)
+      requests = await db
+        .select({
+          documentId: invitations.documentId,
+          name: invitations.name,
+          state: invitations.state,
+          signingOrder: invitations.signingOrder,
+          expiresAt: invitations.expiresAt,
+        })
+        .from(invitations)
+        .where(inArray(invitations.documentId, waiting));
+    const summaries = signingSummaries(requests);
+    return list.map((d) => {
+      const signing = summaries.get(d.id);
+      return signing ? { ...publicDocument(d), signing } : publicDocument(d);
+    });
   });
   app.post(
     "/api/documents",

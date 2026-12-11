@@ -3,7 +3,7 @@ import { ref, computed, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { Upload, FileText, ArrowUpRight, Search } from "@lucide/vue";
 import { api, errorMessage, formatDate } from "../api";
-import type { DocumentInfo } from "../../shared/types";
+import type { DocumentInfo, SigningSummary } from "../../shared/types";
 const router = useRouter(),
   docs = ref<DocumentInfo[]>([]),
   input = ref<HTMLInputElement>(),
@@ -12,11 +12,50 @@ const router = useRouter(),
   dragging = ref(false),
   error = ref(""),
   search = ref("");
+// The list can show one kind of document at a time; cancelled documents
+// appear under All only.
+const FILTERS = [
+  { id: "all", label: "All", empty: "No documents yet." },
+  {
+    id: "awaiting",
+    label: "Waiting",
+    empty: "No documents are waiting for signatures.",
+  },
+  { id: "completed", label: "Completed", empty: "No completed documents yet." },
+  { id: "draft", label: "Drafts", empty: "No drafts." },
+] as const;
+type Filter = (typeof FILTERS)[number]["id"];
+const filter = ref<Filter>("all");
+const counts = computed(() => {
+  const result: Record<string, number> = { all: docs.value.length };
+  for (const doc of docs.value)
+    result[doc.status] = (result[doc.status] ?? 0) + 1;
+  return result;
+});
 const filtered = computed(() =>
-  docs.value.filter((d) =>
-    d.name.toLowerCase().includes(search.value.toLowerCase()),
+  docs.value.filter(
+    (d) =>
+      (filter.value === "all" || d.status === filter.value) &&
+      d.name.toLowerCase().includes(search.value.toLowerCase()),
   ),
 );
+const emptyText = computed(() =>
+  search.value
+    ? `No documents match “${search.value}”.`
+    : FILTERS.find((item) => item.id === filter.value)!.empty,
+);
+const STATUS_LABELS: Record<string, string> = {
+  awaiting: "Awaiting signatures",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
+const statusLabel = (status: string) => STATUS_LABELS[status] ?? "Draft";
+function turnText(signing: SigningSummary) {
+  if (!signing.current) return "";
+  return signing.current.expired
+    ? `${signing.current.name}’s link has expired`
+    : `Waiting for ${signing.current.name}`;
+}
 onMounted(async () => {
   try {
     docs.value = await api("/documents");
@@ -106,10 +145,19 @@ async function upload(file?: File) {
     </section>
     <template v-else
       ><div class="list-toolbar">
-        <span
-          >{{ docs.length }}
-          {{ docs.length === 1 ? "document" : "documents" }}</span
-        ><label class="search"
+        <div class="segmented list-filters" role="group" aria-label="Show">
+          <button
+            v-for="item in FILTERS"
+            :key="item.id"
+            :class="{ selected: filter === item.id }"
+            :aria-pressed="filter === item.id"
+            @click="filter = item.id"
+          >
+            {{ item.label
+            }}<span class="filter-count">{{ counts[item.id] ?? 0 }}</span>
+          </button>
+        </div>
+        <label class="search"
           ><Search :size="17" /><span class="sr-only">Search documents</span
           ><input v-model="search" placeholder="Find a document"
         /></label>
@@ -135,21 +183,25 @@ async function upload(file?: File) {
               >
             </div>
           </div>
-          <span class="status" :class="doc.status">{{
-            doc.status === "awaiting"
-              ? "Awaiting signatures"
-              : doc.status === "completed"
-                ? "Completed"
-                : doc.status === "cancelled"
-                  ? "Cancelled"
-                  : "Draft"
-          }}</span
-          ><span class="document-date">{{ formatDate(doc.updatedAt) }}</span
+          <div class="status-cell">
+            <span class="status" :class="doc.status">{{
+              statusLabel(doc.status)
+            }}</span
+            ><span v-if="doc.signing" class="signing-progress"
+              ><span
+                >{{ doc.signing.signed }} of
+                {{ doc.signing.total }} signed</span
+              ><span
+                v-if="doc.signing.current"
+                :class="{ expired: doc.signing.current.expired }"
+                >{{ turnText(doc.signing) }}</span
+              ></span
+            >
+          </div>
+          <span class="document-date">{{ formatDate(doc.updatedAt) }}</span
           ><ArrowUpRight :size="18"
         /></RouterLink>
-        <p v-if="!filtered.length" class="no-results">
-          No documents match “{{ search }}”.
-        </p>
+        <p v-if="!filtered.length" class="no-results">{{ emptyText }}</p>
       </div></template
     >
   </div>
