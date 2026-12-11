@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  computed,
   ref,
   shallowRef,
   watch,
@@ -21,6 +22,13 @@ const props = defineProps<{
   url: string;
   pages: PageInfo[];
   pageIndex: number;
+  // A point to bring into view when the stage opens or jumps to its page:
+  // y is the share of the page height, so the signer sees their own field and
+  // not only the top of its page.
+  focus?: { pageIndex: number; y: number };
+  // 1 fits the page to the stage; larger values widen it, and the stage
+  // scrolls sideways.
+  zoom?: number;
 }>();
 const emit = defineEmits<{
   "update:pageIndex": [pageIndex: number];
@@ -139,6 +147,23 @@ function scrolled() {
     explicitSelection = undefined;
   scheduleViewportUpdate();
 }
+// Where the stage scrolls to for a page: its top, or the focus point on it
+// centred in the stage, never above the page's own top.
+function pageScrollTop(
+  viewport: HTMLElement,
+  target: HTMLElement,
+  index: number,
+) {
+  const focus = props.focus;
+  const sheet = target.querySelector<HTMLElement>(".pdf-page");
+  if (!focus || focus.pageIndex !== index || !sheet) return target.offsetTop;
+  const sheetTop =
+    sheet.getBoundingClientRect().top -
+    viewport.getBoundingClientRect().top +
+    viewport.scrollTop;
+  const point = sheetTop + focus.y * sheet.offsetHeight;
+  return Math.max(target.offsetTop, point - viewport.clientHeight / 2);
+}
 function scrollToPage(index: number) {
   const viewport = stage.value,
     target = viewport?.querySelector<HTMLElement>(
@@ -146,7 +171,10 @@ function scrollToPage(index: number) {
     );
   if (!viewport || !target) return;
   observedPage = index;
-  viewport.scrollTo({ top: target.offsetTop, behavior: "instant" });
+  viewport.scrollTo({
+    top: pageScrollTop(viewport, target, index),
+    behavior: "instant",
+  });
   explicitSelection = {
     index,
     scrollTop: viewport.scrollTop,
@@ -229,6 +257,32 @@ watch(
   () => props.url,
   () => void load(),
 );
+// Zooming keeps the middle of the view where it was.
+watch(
+  () => props.zoom ?? 1,
+  async () => {
+    const viewport = stage.value;
+    if (!viewport) return;
+    const middleY =
+      (viewport.scrollTop + viewport.clientHeight / 2) / viewport.scrollHeight;
+    const middleX =
+      (viewport.scrollLeft + viewport.clientWidth / 2) / viewport.scrollWidth;
+    explicitSelection = undefined;
+    await nextTick();
+    viewport.scrollTo({
+      top: middleY * viewport.scrollHeight - viewport.clientHeight / 2,
+      left: middleX * viewport.scrollWidth - viewport.clientWidth / 2,
+      behavior: "instant",
+    });
+    scheduleViewportUpdate();
+  },
+);
+const pageWidth = computed(() => {
+  const zoom = props.zoom ?? 1;
+  return zoom === 1
+    ? undefined
+    : { width: `${zoom * 100}%`, maxWidth: `${zoom * 850}px` };
+});
 onBeforeUnmount(() => {
   generation++;
   fetchController?.abort();
@@ -252,6 +306,7 @@ onBeforeUnmount(() => {
       v-for="(page, index) in pages"
       :key="index"
       class="pdf-page-container"
+      :style="pageWidth"
       :data-page-index="index"
     >
       <p class="pdf-page-number">Page {{ index + 1 }} of {{ pages.length }}</p>

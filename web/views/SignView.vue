@@ -13,11 +13,14 @@ import {
   Download,
   ArrowRight,
   ShieldCheck,
+  ZoomIn,
+  ZoomOut,
 } from "@lucide/vue";
 import PdfStage from "../components/PdfStage.vue";
 import PlacementBox from "../components/PlacementBox.vue";
 import SignatureInput from "../components/SignatureInput.vue";
 import { api, json, currentUser, errorMessage } from "../api";
+import { setPageTitle } from "../page";
 import { fitPdfText, normalizePdfText } from "../../shared/pdf-text";
 import {
   defaultDateStyle,
@@ -226,9 +229,24 @@ function jumpToPage(index: number) {
   pageIndex.value = index;
   pdfStage.value?.scrollToPage(index);
 }
+// The stage opens on the signer's field; zoom makes small print readable on
+// a phone without zooming the whole page.
+const ZOOM_STEPS = [1, 1.5, 2, 3];
+const zoom = ref(1);
+const signatureFocus = computed(() => {
+  const field = details.value?.field;
+  return field
+    ? { pageIndex: field.pageIndex, y: field.y + field.height / 2 }
+    : undefined;
+});
+function zoomBy(step: number) {
+  const next = ZOOM_STEPS.indexOf(zoom.value) + step;
+  if (next >= 0 && next < ZOOM_STEPS.length) zoom.value = ZOOM_STEPS[next];
+}
 let recordAccountTried = false;
 async function load(resetIdentity = true) {
   details.value = await api(`/sign/${token}`);
+  setPageTitle(`Sign ${details.value!.documentName}`);
   textValues.value = Object.fromEntries(
     (details.value?.textFields ?? []).map((field) => [
       field.id,
@@ -1064,11 +1082,30 @@ async function sign() {
               >
                 Go to signature
               </button>
+              <span class="zoom-controls" role="group" aria-label="Zoom"
+                ><button
+                  class="icon-button"
+                  aria-label="Zoom out"
+                  :disabled="zoom === ZOOM_STEPS[0]"
+                  @click="zoomBy(-1)"
+                >
+                  <ZoomOut :size="20" /></button
+                ><output aria-live="polite">{{ zoom * 100 }}%</output
+                ><button
+                  class="icon-button"
+                  aria-label="Zoom in"
+                  :disabled="zoom === ZOOM_STEPS[ZOOM_STEPS.length - 1]"
+                  @click="zoomBy(1)"
+                >
+                  <ZoomIn :size="20" /></button
+              ></span>
             </div>
             <PdfStage
               ref="pdfStage"
               :url="pdfUrl"
               :pages="details.pages"
+              :focus="signatureFocus"
+              :zoom="zoom"
               @review-state="reviewState"
               v-model:page-index="pageIndex"
               v-slot="{ pageIndex: visiblePageIndex }"

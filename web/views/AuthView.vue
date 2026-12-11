@@ -189,7 +189,7 @@ async function submit() {
     </div>
     <div class="auth-form-area">
       <div class="auth-form">
-        <h2>{{ title }}</h2>
+        <h2 data-page-focus tabindex="-1">{{ title }}</h2>
         <p class="muted">{{ description }}</p>
         <form @submit.prevent="submit">
           <template v-if="secondFactor">

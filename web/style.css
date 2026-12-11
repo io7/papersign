@@ -13,6 +13,8 @@
   --red: #a12f31;
   --radius: 12px;
   --focus: #337e66;
+  /* Field edges keep 3:1 against white, the page and soft panels (WCAG 1.4.11). */
+  --field-line: #7a8e80;
   font-size: 15px;
   line-height: 1.5;
   scrollbar-color: #9baea2 #eef2ee;
@@ -57,9 +59,21 @@ a {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 a:focus-visible,
 [tabindex]:focus-visible {
   outline: 3px solid var(--focus);
+}
+/* On the deep green surfaces the ring turns light, so it keeps 3:1 there. */
+.sidebar,
+.auth-story {
+  --focus: #cfe6d6;
+}
+/* A page heading takes focus after navigation only to announce the page;
+   it is not a control, so it shows no ring. */
+h1[tabindex="-1"]:focus,
+[data-page-focus]:focus {
+  outline: none;
 }
 ::selection {
   background: #cce4d0;
@@ -97,7 +111,7 @@ input:not([type="checkbox"]):not([type="file"]),
 select,
 textarea {
   min-width: 0;
-  border: 1px solid #b9c8bc;
+  border: 1px solid var(--field-line);
   border-radius: 7px;
   background: white;
   color: var(--ink);
@@ -771,7 +785,6 @@ strong {
   background: #edf1eb;
   color: #4c6251;
   white-space: nowrap;
-  text-transform: capitalize;
 }
 .status.awaiting,
 .status.pending,
@@ -988,6 +1001,19 @@ strong {
 .page-controls select {
   padding: 3px 8px;
   margin: 0 4px;
+}
+.page-controls:has(.zoom-controls) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.zoom-controls output {
+  min-width: 4ch;
+  text-align: center;
 }
 .pdf-stage {
   position: relative;
@@ -1820,8 +1846,10 @@ dialog.advanced-download-dialog {
     max-width: none;
   }
   .recipient-label {
-    font-size: 8px;
+    font-size: 11px;
     gap: 3px;
+    padding: 1px 3px;
+    white-space: nowrap;
   }
   .recipient-label svg {
     width: 10px;
