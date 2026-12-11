@@ -62,6 +62,12 @@ import type {
   RecipientTextValue,
 } from "../shared/types.js";
 import { fitPdfText, normalizePdfText } from "../shared/pdf-text.js";
+import {
+  DATE_STYLES,
+  MAX_PLACE_LENGTH,
+  type DateStyle,
+  type PlaceDateSettings,
+} from "../shared/place-date.js";
 import { SIGNING_CONSENT } from "../shared/signing-consent.js";
 import {
   verificationStatus,
@@ -106,6 +112,31 @@ const textValueSchema = z
       return z.NEVER;
     }
   });
+// An empty place clears it. A saved place must print in a PDF text field.
+const placeDateSchema = z.object({
+  place: z
+    .string()
+    .max(400)
+    .nullable()
+    .transform((value, context) => {
+      const place = value?.trim();
+      if (!place) return null;
+      if (place.length > MAX_PLACE_LENGTH) {
+        context.addIssue({
+          code: "custom",
+          message: `Keep the place to ${MAX_PLACE_LENGTH} characters or fewer.`,
+        });
+        return z.NEVER;
+      }
+      try {
+        return normalizePdfText(place);
+      } catch (error) {
+        context.addIssue({ code: "custom", message: (error as Error).message });
+        return z.NEVER;
+      }
+    }),
+  dateStyle: z.enum(DATE_STYLES),
+});
 const fontSizeSchema = z.number().finite().min(6).max(36);
 const placementSchema = z.discriminatedUnion("kind", [
   fieldSchema.safeExtend({
@@ -199,6 +230,16 @@ function validateTextValues(
   validateTextLayers(textLayers(field, values), pages);
   // Stable field order binds the audit hash to the exact values rendered later.
   return fields.map((field) => values.find((value) => value.id === field.id)!);
+}
+async function placeDateSettings(userId: string): Promise<PlaceDateSettings> {
+  const row = await db.query.user.findFirst({
+    where: eq(user.id, userId),
+    columns: { defaultPlace: true, dateStyle: true },
+  });
+  return {
+    place: row?.defaultPlace ?? null,
+    dateStyle: (row?.dateStyle as DateStyle | null) ?? null,
+  };
 }
 async function actor(req: FastifyRequest) {
   if (req.apiKey) return req.apiKey.user;
@@ -853,6 +894,28 @@ export async function buildApp() {
     return reply.status(204).send();
   });
 
+  // The place and date style PaperSign suggests in place-and-date fields.
+  app.get("/api/place-date", async (req) =>
+    placeDateSettings((await actor(req)).id),
+  );
+  app.put(
+    "/api/place-date",
+    { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+    async (req) => {
+      const u = await actor(req);
+      const body = placeDateSchema.parse(req.body);
+      await db
+        .update(user)
+        .set({
+          defaultPlace: body.place,
+          dateStyle: body.dateStyle,
+          updatedAt: new Date(),
+        })
+        .where(eq(user.id, u.id));
+      return placeDateSettings(u.id);
+    },
+  );
+
   app.get("/api/documents", async (req) => {
     const u = await actor(req);
     return (
@@ -1456,6 +1519,7 @@ export async function buildApp() {
     const snapshot = await signingSnapshot(req, true);
     const { invitation: r, document: d } = snapshot;
     const session = await signedInAsInvited(req, r);
+    const owner = session?.user.id ?? (await authenticatorOwner(req, r, d));
     return {
       name: r.name,
       documentName: d.name,
@@ -1478,11 +1542,13 @@ export async function buildApp() {
             })
           : undefined,
       consent: SIGNING_CONSENT,
-      canUseSavedSignature: Boolean(
-        session?.user.id ?? (await authenticatorOwner(req, r, d)),
-      ),
+      canUseSavedSignature: Boolean(owner),
       // Saving a new signature writes to the account, so it needs a session.
       canSaveSignature: Boolean(session),
+      // The account's place and date style open under the same rule as its
+      // saved signatures, and only while there is something left to fill in.
+      placeDate:
+        owner && r.state === "pending" ? await placeDateSettings(owner) : null,
       ...signingProgress(r, snapshot.recipients),
     };
   });

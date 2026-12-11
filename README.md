@@ -83,6 +83,9 @@ restore and upgrades.
 - Positioned text for names, places, dates and other short details. Recipient
   text fields are completed and frozen together with their signature, and appear
   in later signers' reviews and the final PDF.
+- A saved place and date style. PaperSign suggests the place with today's date
+  in place-and-date fields, and today's date in date fields. The signer can
+  change the text before signing.
 - Background PDF export, optionally rasterized at 200 DPI. Page crop boxes,
   dimensions and rotations are preserved. Originals stay unchanged.
   **Advanced download** contains the rasterization option; ordinary downloads
@@ -149,8 +152,17 @@ Position its box, edit its label and font size, and add any other required field
 before creating the links. The signer enters each value and sees it on the PDF
 before agreeing to sign. Labels are instructions; only entered values are printed.
 
+PaperSign suggests a value for some labels. **Place / date**, **Place and date**,
+**Sted og dato**, **Ort och datum** and similar labels get the signer's saved
+place with today's date. A **Date** or **Dato** label gets today's date. The
+place comes from **Signatures → Place and date** in the signer's own account. It
+is offered under the same rule as saved signatures: the signer is signed in with
+the invited address, or confirmed the request with that account's authenticator
+code. Signers without an account get only the date. Other labels stay empty.
+
 To enter text yourself, choose the **Text** tab, enter a value and choose **Add
-text to page**. Select the box to edit its value or font size; drag or use arrow
+text to page**. With a saved place, one click fills in your place and today's
+date. Select the box to edit its value or font size; drag or use arrow
 keys to position it. Width and height resize independently. Text, font size and
 delete controls appear beside the selected field. Click outside a field to
 deselect it; select it again to continue editing. Text and signature edits save

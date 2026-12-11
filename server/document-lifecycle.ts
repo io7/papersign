@@ -171,6 +171,10 @@ export async function registerDocumentLifecycleRoutes(
       })
       .from(signatures)
       .where(eq(signatures.userId, u.id));
+    const account = await db.query.user.findFirst({
+      where: eq(user.id, u.id),
+      columns: { defaultPlace: true, dateStyle: true },
+    });
     return reply
       .header(
         "Content-Disposition",
@@ -191,6 +195,10 @@ export async function registerDocumentLifecycleRoutes(
           recordUrl: `${config.APP_URL}/api/documents/${row.id}/record/evidence`,
         })),
         signatures: library,
+        placeDate: {
+          place: account?.defaultPlace ?? null,
+          dateStyle: account?.dateStyle ?? null,
+        },
         note: "This index lists your account data. Download original PDFs and completed signing records separately using the authenticated links.",
       });
   });

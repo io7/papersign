@@ -30,10 +30,19 @@ export const user = pgTable(
     deletionRequestedAt: time("deletion_requested_at"),
     role: text("role").notNull().default("user"),
     image: text("image"),
+    // Suggested in place-and-date fields; see shared/place-date.ts.
+    defaultPlace: text("default_place"),
+    dateStyle: text("date_style"),
     createdAt: time("created_at").notNull().defaultNow(),
     updatedAt: time("updated_at").notNull().defaultNow(),
   },
-  (t) => [check("user_role_valid", sql`${t.role} IN ('admin', 'user')`)],
+  (t) => [
+    check("user_role_valid", sql`${t.role} IN ('admin', 'user')`),
+    check(
+      "user_date_style_valid",
+      sql`${t.dateStyle} IS NULL OR ${t.dateStyle} IN ('dots', 'long', 'iso')`,
+    ),
+  ],
 );
 export const accountInvitations = pgTable(
   "account_invitation",

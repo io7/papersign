@@ -1,3 +1,4 @@
+import type { PlaceDateSettings } from "./place-date.js";
 export type UserRole = "admin" | "user";
 export interface CurrentUser {
   id: string;
@@ -7,6 +8,8 @@ export interface CurrentUser {
   emailVerified?: boolean;
   twoFactorEnabled?: boolean;
   mfaVerified?: boolean;
+  /** Only in the signed-in user's own /api/me answer. */
+  placeDate?: PlaceDateSettings;
 }
 export interface AdminSummary {
   users: number;
