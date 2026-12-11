@@ -663,6 +663,16 @@ describe("Private accounts, persistent signatures, PDF exports and signing links
       invite.url.split("/").pop(),
     );
     const mailStart = Date.now();
+    // The document list says how far signing has come and whose turn it is.
+    const summary = async () =>
+      (await (await request("/documents", cookieA)).json()).find(
+        (item: any) => item.id === document.id,
+      ).signing;
+    expect(await summary()).toEqual({
+      signed: 0,
+      total: 3,
+      current: { name: "First signer", expired: false },
+    });
     const invitationPreview = async (index: number) =>
       (
         await request(
@@ -839,6 +849,12 @@ describe("Private accounts, persistent signatures, PDF exports and signing links
       mailStart,
     );
     expect(thirdTurn.text).toContain(`/sign/${tokens[2]}`);
+    // A revoked signer no longer counts.
+    expect(await summary()).toEqual({
+      signed: 1,
+      total: 2,
+      current: { name: "Third signer", expired: false },
+    });
     const third = await (await request(`/sign/${tokens[2]}`)).json();
     expect([
       third.signingStatus,
@@ -867,6 +883,7 @@ describe("Private accounts, persistent signatures, PDF exports and signing links
       await request(`/documents/${document.id}`, cookieA)
     ).json();
     expect(completed.status).toBe("completed");
+    expect(await summary()).toBeUndefined();
     const finalList = (
       await (await request(`/documents/${document.id}`, cookieA)).json()
     ).invitations;
@@ -884,6 +901,54 @@ describe("Private accounts, persistent signatures, PDF exports and signing links
         break;
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
+    // Once the final PDF is ready, the owner and both signers hear about it,
+    // each with their own way back to it; the revoked signer does not.
+    const doneSubject = "Everyone has signed serial-signing.pdf";
+    const ownerDone = await waitForTestMail(
+      `owner-${unique}@example.invalid`,
+      doneSubject,
+      mailStart,
+    );
+    expect(ownerDone.text).toMatch(
+      new RegExp(`/documents/${document.id}\\r?\\n`),
+    );
+    for (const [index, address] of [
+      [0, "first@example.invalid"],
+      [2, "third@example.invalid"],
+    ] as const) {
+      const done = await waitForTestMail(address, doneSubject, mailStart);
+      expect(done.text).toMatch(new RegExp(`/sign/${tokens[index]}\\r?\\n`));
+      expect(done.text).toContain(
+        "download the final PDF and your signing record",
+      );
+      expect(done.html).toContain("Get the final PDF");
+    }
+    expect(
+      await latestTestMail("second@example.invalid", doneSubject, mailStart),
+    ).toBeUndefined();
+    let completionEvents: any[] = [];
+    for (
+      let attempt = 0;
+      attempt < 50 && completionEvents.length < 3;
+      attempt++
+    ) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+      completionEvents = (
+        await (
+          await request(`/documents/${document.id}/history`, cookieA)
+        ).json()
+      ).filter((event: any) => event.event.startsWith("completion_email"));
+    }
+    expect(
+      completionEvents.map((event: any) => [
+        event.event,
+        event.details.recipient,
+      ]),
+    ).toEqual([
+      ["completion_email_sent", "owner"],
+      ["completion_email_sent", "signer"],
+      ["completion_email_sent", "signer"],
+    ]);
     const finalPdf = await request(`/sign/${tokens[2]}/record/pdf`);
     expect(finalPdf.status).toBe(200);
     const finalBytes = Buffer.from(await finalPdf.arrayBuffer());
