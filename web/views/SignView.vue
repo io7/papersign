@@ -19,7 +19,17 @@ import PlacementBox from "../components/PlacementBox.vue";
 import SignatureInput from "../components/SignatureInput.vue";
 import { api, json, currentUser, errorMessage } from "../api";
 import { fitPdfText, normalizePdfText } from "../../shared/pdf-text";
-import type { Signature, SigningRequest } from "../../shared/types";
+import {
+  defaultDateStyle,
+  suggestFieldText,
+  suggestionKind,
+  type PlaceDateSettings,
+} from "../../shared/place-date";
+import type {
+  RecipientTextField,
+  Signature,
+  SigningRequest,
+} from "../../shared/types";
 import type { SigningVerification } from "../../shared/signing-consent";
 import type { EvidenceReceipt } from "../../shared/evidence";
 const route = useRoute(),
@@ -31,6 +41,7 @@ const details = ref<
     consent: { version: string; text: string };
     canUseSavedSignature: boolean;
     canSaveSignature: boolean;
+    placeDate?: PlaceDateSettings | null;
     cancelled?: boolean;
   }
 >();
@@ -96,30 +107,75 @@ let resendTimer: ReturnType<typeof setInterval> | undefined;
 onBeforeUnmount(() => clearInterval(resendTimer));
 const textValues = ref<Record<string, string>>({});
 const textFields = computed(() => details.value?.textFields ?? []);
+function textProblem(field: RecipientTextField, text: string) {
+  try {
+    const page = details.value?.pages[field.pageIndex];
+    if (!page)
+      throw new Error("This field's page is unavailable. Reload the request.");
+    fitPdfText(
+      text,
+      field.fontSize,
+      field.width * page.width,
+      field.height * page.height,
+    );
+    return "";
+  } catch (e) {
+    const message = errorMessage(e);
+    return message.includes("does not fit")
+      ? "This text does not fit. Shorten it or ask the sender for a larger field."
+      : message;
+  }
+}
 const textFieldErrors = computed(() => {
   const errors: Record<string, string> = {};
   for (const field of textFields.value) {
-    try {
-      const page = details.value?.pages[field.pageIndex];
-      if (!page)
-        throw new Error(
-          "This field's page is unavailable. Reload the request.",
-        );
-      fitPdfText(
-        textValues.value[field.id] ?? "",
-        field.fontSize,
-        field.width * page.width,
-        field.height * page.height,
-      );
-    } catch (e) {
-      const message = errorMessage(e);
-      errors[field.id] = message.includes("does not fit")
-        ? "This text does not fit. Shorten it or ask the sender for a larger field."
-        : message;
-    }
+    const problem = textProblem(field, textValues.value[field.id] ?? "");
+    if (problem) errors[field.id] = problem;
   }
   return errors;
 });
+// Place-and-date fields start with the signer's saved place and today's date,
+// and date fields with today's date. A suggestion only fills a field the
+// signer has not typed in, and only when it fits the field.
+const suggestions = ref<Record<string, string>>({});
+const editedFields = new Set<string>();
+function applySuggestions() {
+  const fallback = defaultDateStyle(
+    navigator.languages?.length ? navigator.languages : [navigator.language],
+  );
+  const today = new Date(),
+    next: Record<string, string> = {};
+  for (const field of textFields.value) {
+    const text = suggestFieldText(
+      field.label,
+      details.value?.placeDate,
+      today,
+      fallback,
+    );
+    if (!text || textProblem(field, text)) continue;
+    next[field.id] = text;
+    const current = textValues.value[field.id] ?? "";
+    if (
+      !editedFields.has(field.id) &&
+      (!current.trim() || current === suggestions.value[field.id])
+    )
+      textValues.value[field.id] = text;
+  }
+  suggestions.value = next;
+}
+function textEdited(id: string) {
+  editedFields.add(id);
+  consent.value = false;
+}
+// Account holders without a saved place learn where to save one.
+function placeTip(field: RecipientTextField) {
+  const kind = suggestionKind(field.label);
+  return Boolean(
+    details.value?.canUseSavedSignature &&
+    !details.value.placeDate?.place &&
+    (kind === "place-date" || kind === "place"),
+  );
+}
 const textFieldsValid = computed(
   () => Object.keys(textFieldErrors.value).length === 0,
 );
@@ -179,6 +235,7 @@ async function load(resetIdentity = true) {
       textValues.value[field.id] ?? "",
     ]),
   );
+  applySuggestions();
   consent.value = false;
   if (resetIdentity) {
     name.value = details.value!.name;
@@ -1103,9 +1160,12 @@ async function sign() {
                       :aria-describedby="
                         textValues[field.id] && textFieldErrors[field.id]
                           ? `text-field-error-${field.id}`
-                          : undefined
+                          : suggestions[field.id] &&
+                              textValues[field.id] === suggestions[field.id]
+                            ? `text-field-suggested-${field.id}`
+                            : undefined
                       "
-                      @input="consent = false"
+                      @input="textEdited(field.id)"
                     />
                   </label>
                   <p
@@ -1115,6 +1175,23 @@ async function sign() {
                     role="alert"
                   >
                     {{ textFieldErrors[field.id] }}
+                  </p>
+                  <p
+                    v-else-if="
+                      suggestions[field.id] &&
+                      textValues[field.id] === suggestions[field.id]
+                    "
+                    :id="`text-field-suggested-${field.id}`"
+                    class="hint"
+                  >
+                    Suggested by PaperSign. Change it if needed.
+                  </p>
+                  <p
+                    v-else-if="!textValues[field.id] && placeTip(field)"
+                    class="hint"
+                  >
+                    Save your place on the Signatures page, and PaperSign fills
+                    this in next time.
                   </p>
                   <button
                     type="button"

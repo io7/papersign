@@ -130,8 +130,9 @@ async function withdraw() {
           ><Download :size="18" />Download account index</a
         >
         <p class="hint">
-          The index lists your documents and signature library. Each completed
-          document also has its own PDF and portable signing record.
+          The index lists your documents, signature library and saved place.
+          Each completed document also has its own PDF and portable signing
+          record.
         </p>
       </section>
       <section class="privacy-section">

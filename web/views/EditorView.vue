@@ -44,6 +44,11 @@ import {
   currentUser,
 } from "../api";
 import { fitPdfText, normalizePdfText } from "../../shared/pdf-text";
+import {
+  defaultDateStyle,
+  formatSuggestedDate,
+  type PlaceDateSettings,
+} from "../../shared/place-date";
 import type {
   DocumentInfo,
   Signature,
@@ -85,6 +90,21 @@ const pageIndex = ref(0),
   textToAdd = ref(""),
   textSize = ref(12);
 const textSizes = [6, 8, 10, 12, 14, 16, 18, 24, 36];
+// The owner's saved place with today's date, one click away in the text tab.
+// It arrives with the signed-in user, so it costs no request here.
+const placeDate = computed<PlaceDateSettings | undefined>(
+  () => currentUser.value?.placeDate,
+);
+const placeDateText = computed(() => {
+  const settings = placeDate.value;
+  if (!settings?.place) return "";
+  const style =
+    settings.dateStyle ??
+    defaultDateStyle(
+      navigator.languages?.length ? navigator.languages : [navigator.language],
+    );
+  return `${settings.place}, ${formatSuggestedDate(new Date(), style)}`;
+});
 const recipientName = ref(""),
   recipientEmail = ref(""),
   staged = ref<
@@ -1126,6 +1146,22 @@ async function sendEmail() {
                   maxlength="200"
                   placeholder="Enter text"
               /></label>
+              <p v-if="placeDateText" class="hint place-date-suggestion">
+                Place and date:
+                <button
+                  type="button"
+                  class="text-button"
+                  :aria-label="`Use ${placeDateText}`"
+                  @click="textToAdd = placeDateText"
+                >
+                  {{ placeDateText }}
+                </button>
+              </p>
+              <p v-else-if="placeDate" class="hint">
+                Save your place on the
+                <RouterLink to="/signatures">Signatures</RouterLink> page to add
+                place and date with one click.
+              </p>
               <label class="field"
                 >Text size<select v-model.number="textSize">
                   <option v-for="size in textSizes" :key="size" :value="size">

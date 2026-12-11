@@ -632,6 +632,38 @@ strong {
   margin-top: 30px;
   color: var(--muted);
 }
+.place-date-panel {
+  max-width: 560px;
+  margin-top: 40px;
+}
+.place-date-panel h2 {
+  font-size: 19px;
+}
+.place-date-panel > .muted {
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 6px 0 22px;
+}
+.place-date-panel select {
+  width: 100%;
+  font-weight: 400;
+}
+.place-date-preview {
+  margin: -6px 0 20px;
+  overflow-wrap: anywhere;
+}
+.place-date-preview strong {
+  color: var(--ink);
+  font-weight: 570;
+}
+.place-date-suggestion {
+  margin: -12px 0 18px;
+}
+.place-date-suggestion .text-button {
+  padding: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 .rename-form {
   display: flex;
   gap: 8px;

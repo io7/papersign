@@ -23,6 +23,7 @@ import {
 } from "./schema.js";
 import { loadFile, seal, sha256, unseal } from "./storage.js";
 import type { CurrentUser, UserRole } from "../shared/admin-types.js";
+import type { DateStyle } from "../shared/place-date.js";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Reader = Pick<typeof db, "select" | "query">;
@@ -182,6 +183,12 @@ export async function registerAdminRoutes(app: FastifyInstance) {
         ? {
             ...publicUser(actor),
             mfaVerified: active?.session.mfaVerified === true,
+            // Loaded once per page load, so the editor and the Signatures
+            // page need no request of their own.
+            placeDate: {
+              place: actor.defaultPlace ?? null,
+              dateStyle: (actor.dateStyle as DateStyle | null) ?? null,
+            },
           }
         : null,
     };

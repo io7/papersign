@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, computed, onMounted } from "vue";
 import { PenLine, Upload, Star, Pencil, Trash2 } from "@lucide/vue";
 import SignatureComposer from "../components/SignatureComposer.vue";
-import { api, json, errorMessage, formatDate } from "../api";
+import { api, json, errorMessage, formatDate, currentUser } from "../api";
 import type { Signature } from "../../shared/types";
+import {
+  DATE_STYLES,
+  MAX_PLACE_LENGTH,
+  defaultDateStyle,
+  formatSuggestedDate,
+  type DateStyle,
+  type PlaceDateSettings,
+} from "../../shared/place-date";
 const signatures = ref<Signature[]>([]),
   loading = ref(true),
   error = ref(""),
@@ -16,6 +24,46 @@ const editing = ref(""),
   removing = ref("");
 async function load() {
   signatures.value = await api("/signatures");
+}
+// The place and date style suggested in place-and-date fields.
+const today = new Date();
+const place = ref(""),
+  dateStyle = ref<DateStyle>(
+    defaultDateStyle(
+      navigator.languages?.length ? navigator.languages : [navigator.language],
+    ),
+  ),
+  savingPlace = ref(false);
+const placePreview = computed(() => {
+  const date = formatSuggestedDate(today, dateStyle.value);
+  return place.value.trim() ? `${place.value.trim()}, ${date}` : date;
+});
+function showPlaceDate(settings: PlaceDateSettings | undefined) {
+  place.value = settings?.place ?? "";
+  if (settings?.dateStyle) dateStyle.value = settings.dateStyle;
+}
+// The settings arrive with the signed-in user, so they need no request here.
+showPlaceDate(currentUser.value?.placeDate);
+async function savePlaceDate() {
+  savingPlace.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    const saved = await api<PlaceDateSettings>("/place-date", {
+      method: "PUT",
+      body: json({ place: place.value, dateStyle: dateStyle.value }),
+    });
+    showPlaceDate(saved);
+    if (currentUser.value)
+      currentUser.value = { ...currentUser.value, placeDate: saved };
+    notice.value = saved.place
+      ? "Place and date saved. PaperSign suggests them in place-and-date fields."
+      : "Date style saved. No place is suggested.";
+  } catch (e) {
+    error.value = errorMessage(e);
+  } finally {
+    savingPlace.value = false;
+  }
 }
 onMounted(async () => {
   try {
@@ -202,5 +250,37 @@ async function remove(signature: Signature) {
       Only you can access these saved signatures. Your default is selected when
       you open a new document.
     </p>
+    <section
+      v-if="!loading"
+      class="panel place-date-panel"
+      aria-labelledby="place-date-heading"
+    >
+      <h2 id="place-date-heading">Place and date</h2>
+      <p class="muted">
+        PaperSign fills in place-and-date fields with your place and today's
+        date. You can change the text before you sign.
+      </p>
+      <form @submit.prevent="savePlaceDate">
+        <label class="field"
+          >Your place<input
+            v-model="place"
+            :maxlength="MAX_PLACE_LENGTH"
+            placeholder="For example, London"
+            autocomplete="address-level2" /></label
+        ><label class="field"
+          >Date style<select v-model="dateStyle">
+            <option v-for="style in DATE_STYLES" :key="style" :value="style">
+              {{ formatSuggestedDate(today, style) }}
+            </option>
+          </select></label
+        >
+        <p class="hint place-date-preview">
+          Suggested text: <strong>{{ placePreview }}</strong>
+        </p>
+        <button class="button primary" :disabled="savingPlace">
+          {{ savingPlace ? "Saving…" : "Save place and date" }}
+        </button>
+      </form>
+    </section>
   </div>
 </template>
