@@ -199,9 +199,12 @@ test("administer users, invite a colleague and inspect a private upload without 
         exact: true,
       })
       .click();
-    await expect(page.getByRole("status")).toContainText(
-      "Morgan Avery is now an Admin.",
-    );
+    // The role change reloads the lists, which show their own loading status.
+    await expect(
+      page
+        .getByRole("status")
+        .filter({ hasText: "Morgan Avery is now an Admin." }),
+    ).toBeVisible();
     await ownerPage.goto("/admin");
     await expect(
       ownerPage.getByRole("heading", { name: "Account security", exact: true }),
@@ -219,9 +222,11 @@ test("administer users, invite a colleague and inspect a private upload without 
         exact: true,
       })
       .click();
-    await expect(page.getByRole("status")).toContainText(
-      "Morgan Avery is now a User.",
-    );
+    await expect(
+      page
+        .getByRole("status")
+        .filter({ hasText: "Morgan Avery is now a User." }),
+    ).toBeVisible();
     await ownerPage.goto("/admin");
     await expect(ownerPage).toHaveURL(/\/documents$/);
     await expect(
@@ -280,7 +285,9 @@ test("administer users, invite a colleague and inspect a private upload without 
     await page
       .getByRole("button", { name: "Create invitation", exact: true })
       .click();
-    await expect(page.getByRole("status")).toContainText("Invitation created.");
+    await expect(
+      page.getByRole("status").filter({ hasText: "Invitation created." }),
+    ).toBeVisible();
     await page
       .getByLabel("Search invitations", { exact: true })
       .fill(invitedEmail);

@@ -43,6 +43,7 @@ import {
   formatShortDate,
   currentUser,
 } from "../api";
+import { setPageTitle } from "../page";
 import { fitPdfText, normalizePdfText } from "../../shared/pdf-text";
 import {
   defaultDateStyle,
@@ -228,6 +229,7 @@ function textProblem(field: TextPlacement) {
 }
 async function reload() {
   doc.value = await api(`/documents/${id}`);
+  setPageTitle(doc.value!.name);
   placements.value = doc.value!.placements.map((placement) => ({
     ...placement,
   }));

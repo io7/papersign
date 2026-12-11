@@ -4,6 +4,7 @@ import App from "./App.vue";
 import AuthView from "./views/AuthView.vue";
 import DocumentsView from "./views/DocumentsView.vue";
 import { refreshUser, currentUser } from "./api";
+import { focusNewPage, setPageTitle } from "./page";
 import "@fontsource-variable/dm-sans";
 import "./style.css";
 
@@ -22,23 +23,67 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/", redirect: "/documents" },
-    { path: "/login", component: AuthView, meta: { public: true } },
-    { path: "/register", component: AuthView, meta: { public: true } },
-    { path: "/forgot-password", component: AuthView, meta: { public: true } },
-    { path: "/reset-password", component: AuthView, meta: { public: true } },
-    { path: "/account", component: AccountView },
-    { path: "/privacy", component: PrivacyView },
-    { path: "/documents", component: DocumentsView },
-    { path: "/documents/:id", component: EditorView },
-    { path: "/signatures", component: SignaturesView },
-    { path: "/admin", component: AdminView, meta: { admin: true } },
+    {
+      path: "/login",
+      component: AuthView,
+      meta: { public: true, title: "Sign in" },
+    },
+    {
+      path: "/register",
+      component: AuthView,
+      meta: { public: true, title: "Create account" },
+    },
+    {
+      path: "/forgot-password",
+      component: AuthView,
+      meta: { public: true, title: "Reset password" },
+    },
+    {
+      path: "/reset-password",
+      component: AuthView,
+      meta: { public: true, title: "Choose a new password" },
+    },
+    {
+      path: "/account",
+      component: AccountView,
+      meta: { title: "Account security" },
+    },
+    { path: "/privacy", component: PrivacyView, meta: { title: "Your data" } },
+    {
+      path: "/documents",
+      component: DocumentsView,
+      meta: { title: "Documents" },
+    },
+    {
+      path: "/documents/:id",
+      component: EditorView,
+      meta: { title: "Document" },
+    },
+    {
+      path: "/signatures",
+      component: SignaturesView,
+      meta: { title: "My signatures" },
+    },
+    {
+      path: "/admin",
+      component: AdminView,
+      meta: { admin: true, title: "Admin" },
+    },
     {
       path: "/admin/operations",
       component: AdminOperationsView,
-      meta: { admin: true },
+      meta: { admin: true, title: "Operations" },
     },
-    { path: "/join/:token", component: JoinView, meta: { public: true } },
-    { path: "/sign/:token", component: SignView, meta: { public: true } },
+    {
+      path: "/join/:token",
+      component: JoinView,
+      meta: { public: true, title: "Join PaperSign" },
+    },
+    {
+      path: "/sign/:token",
+      component: SignView,
+      meta: { public: true, title: "Sign a document" },
+    },
     { path: "/:pathMatch(.*)*", redirect: "/documents" },
   ],
 });
@@ -62,6 +107,13 @@ router.beforeEach(async (to) => {
     return { path: "/account", query: { next: to.fullPath } };
   if (["/login", "/register"].includes(to.path) && currentUser.value)
     return "/documents";
+});
+router.afterEach((to, from, failure) => {
+  if (failure) return;
+  setPageTitle(to.meta.title as string | undefined);
+  // The first page keeps the browser's own focus; later moves go to the new
+  // page's heading. A change of query only (same page) moves nothing.
+  if (from.matched.length && to.path !== from.path) focusNewPage();
 });
 
 // After a deployment, an open tab may ask for page code that no longer

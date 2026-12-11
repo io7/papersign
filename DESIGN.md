@@ -5,13 +5,14 @@ colors:
   green: '#163f38'
   green-hover: '#22584d'
   focus: '#337e66'
+  focus-on-dark: '#cfe6d6'
   ink: '#243b32'
   muted: '#586a60'
   canvas: '#f4f6f3'
   paper: '#fff'
   soft: '#edf3ed'
   line: '#dce3dc'
-  field-line: '#b9c8bc'
+  field-line: '#7a8e80'
   button-line: '#c7d3c9'
   specimen: '#fafcf8'
   document-workspace: '#e7ece5'
@@ -232,6 +233,7 @@ The palette combines forest-green action surfaces, green-tinted neutrals, and wh
 - **Deep green** (`green`): the persistent navigation, primary actions, links, and checkbox accent. Its darker surface carries white text.
 - **Green hover** (`green-hover`): the enabled primary button hover state.
 - **Focus green** (`focus`): the shared visible keyboard outline.
+- **Focus on dark** (`focus-on-dark`): the same outline on the deep green navigation and sign-in panel, where `focus` would fall below 3:1.
 - **Navigation states** (`nav-text`, `nav-hover`, `nav-active`): distinguish readable default links, hover, and the current location against the deep green shell.
 
 ### Neutral
@@ -240,7 +242,7 @@ The palette combines forest-green action surfaces, green-tinted neutrals, and wh
 - **Soft green** (`soft`) and **control surface** (`control-surface`): low-emphasis hover and segmented-control backgrounds.
 - **Specimen ground** (`specimen`): the signature library preview and PNG upload surface.
 - **Document work area** (`document-workspace`): the inset ground around PDF paper.
-- **Rules and input edges** (`line`, `field-line`, `button-line`): structural separators and control boundaries. Borders are part of this visual language.
+- **Rules and input edges** (`line`, `field-line`, `button-line`): structural separators and control boundaries. Borders are part of this visual language. `field-line` keeps 3:1 against paper, canvas and soft green, so a field's edge stays visible (WCAG 1.4.11).
 
 ### Semantic and content colors
 - **Destructive red** (`red`, `red-hover`): confirmed removal actions; errors also use restrained red text on a pale red notice.
@@ -312,7 +314,7 @@ Compact and direct, with sentence-case labels and optional line icons.
 - **Primary / secondary / danger:** shared control radius and tokenized padding, an implemented minimum height of 43px, and 570 weight. Secondary buttons have a thin `button-line` border. The small variant has a 34px minimum height and 6px by 10px padding.
 - **Icon:** transparent at rest, a field radius, 8px padding, and a 36px minimum width and height. Use a descriptive accessible name for actions without visible text.
 - **Text:** transparent and compact; hover adds an underline. A red text variant marks destructive actions without filling the whole control.
-- **Hover / focus:** enabled hover colors are variant-specific. Shared keyboard focus is a 3px solid `focus` outline offset by 4px. Background and text-color transitions take 0.16s with the browser's default ease; the reduced-motion query removes transitions.
+- **Hover / focus:** enabled hover colors are variant-specific. Shared keyboard focus is a 3px solid `focus` outline offset by 4px; on the deep green surfaces it uses `focus-on-dark`. Background and text-color transitions take 0.16s with the browser's default ease; the reduced-motion query removes transitions.
 - **Disabled:** opacity is 0.48 and the cursor indicates the unavailable action. Busy actions retain their label position and describe the current work.
 
 ### Inputs / Fields
