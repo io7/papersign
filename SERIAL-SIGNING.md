@@ -51,8 +51,11 @@ failure never undoes the signature or revocation that caused it.
   earlier unfinished requests, without other people's names, emails or links.
 - Cumulative previews start with the frozen owner PDF and accepted signature
   copies. Removing a reusable account signature cannot alter that document.
-- Links expire seven days after creation, including time spent waiting. An expired
-  earlier signer blocks the queue until the owner reissues or revokes that request.
+- Each link expires seven days after that signer's turn opens, so time the
+  earlier signers take does not count. The link stays the same; the history
+  records the old and the new date as `invitation_extended`, and the turn email
+  gives the new date. An expired current signer blocks the queue until the owner
+  reissues or revokes that request.
 
 ## Migration
 
