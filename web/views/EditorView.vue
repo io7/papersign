@@ -747,12 +747,20 @@ async function reissue(invitation: Invitation) {
   busy.value = true;
   error.value = "";
   try {
-    await api(`/documents/${id}/invitations/${invitation.id}/reissue`, {
-      method: "POST",
-      body: json({ revision: doc.value!.revision }),
-    });
+    const renewed = await api<{ invitationEmail: "sent" | "failed" | null }>(
+      `/documents/${id}/invitations/${invitation.id}/reissue`,
+      {
+        method: "POST",
+        body: json({ revision: doc.value!.revision }),
+      },
+    );
     await reload();
-    notice.value = "New signing link created. The old link no longer works.";
+    notice.value =
+      renewed.invitationEmail === "sent"
+        ? `New signing link created and emailed to ${invitation.name}. The old link no longer works.`
+        : "New signing link created. The old link no longer works.";
+    if (renewed.invitationEmail === "failed")
+      error.value = `The new link was created, but the email to ${invitation.name} could not be sent. Use Email in the signing order to try again.`;
   } catch (e) {
     error.value = errorMessage(e);
   } finally {

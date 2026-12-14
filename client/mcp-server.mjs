@@ -344,7 +344,7 @@ export function createPaperSignServer({ baseUrl, key } = {}) {
     {
       title: "Reissue a signing link",
       description:
-        "Replace an unfinished signer's link with a new seven-day link. The old link stops working.",
+        "Replace an unfinished signer's link with a new seven-day link. The old link stops working. When email is on, PaperSign emails the new link to the signer.",
       inputSchema: { document_id: documentId, signer: z.string().email() },
       annotations: {
         readOnlyHint: false,
@@ -363,8 +363,13 @@ export function createPaperSignServer({ baseUrl, key } = {}) {
         invitation.id,
         document.revision,
       );
+      let emailed = "";
+      if (result.invitationEmail === "sent")
+        emailed = `\nEmailed to ${invitation.email}.`;
+      if (result.invitationEmail === "failed")
+        emailed = `\nThe email to ${invitation.email} could not be sent; share the link instead.`;
       return text(
-        `New link for ${invitation.name}, expires ${String(result.expiresAt).slice(0, 10)}:\n${result.url}`,
+        `New link for ${invitation.name}, expires ${String(result.expiresAt).slice(0, 10)}:\n${result.url}${emailed}`,
       );
     },
   );

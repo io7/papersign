@@ -154,7 +154,7 @@ codex mcp add papersign -- node <repo>/client/mcp.mjs
 | `papersign_list_documents` | The key owner's documents. |
 | `papersign_preview_emails` | The invitation emails PaperSign would send. |
 | `papersign_send_emails` | Sends those emails to pending signers (all, or the listed ones). |
-| `papersign_reissue` | New seven-day link for an unfinished signer. |
+| `papersign_reissue` | New seven-day link for an unfinished signer, emailed to them when email is on. |
 | `papersign_cancel` | Cancels an unfinished request. |
 | `papersign_download` | Saves the completed PDF and, optionally, the evidence package. |
 

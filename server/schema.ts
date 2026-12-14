@@ -210,6 +210,10 @@ export const invitations = pgTable(
     field: jsonb("field").$type<StoredSigningField>().notNull(),
     state: text("state").notNull().default("pending"),
     expiresAt: time("expires_at").notNull(),
+    // The expiry each email was sent for, so it goes out once per link and a
+    // new expiry (a reissue or an opened turn) allows a new one.
+    reminderSentFor: time("reminder_sent_for"),
+    expiryNoticeSentFor: time("expiry_notice_sent_for"),
     signedAt: time("signed_at"),
     signedName: text("signed_name"),
     imageKey: text("image_key"),

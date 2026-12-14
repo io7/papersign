@@ -69,6 +69,7 @@ import {
   type PlaceDateSettings,
 } from "../shared/place-date.js";
 import { signingSummaries, type SummaryRequest } from "./signing-summary.js";
+import { SIGNING_LINK_MS, signingLinkText } from "./signing-link.js";
 import { SIGNING_CONSENT } from "../shared/signing-consent.js";
 import {
   verificationStatus,
@@ -300,8 +301,6 @@ async function freeze(
 }
 type InvitationRow = typeof invitations.$inferSelect;
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
-/** How long a signing link lasts once the signer's turn has opened. */
-const SIGNING_LINK_MS = 7 * 86400_000;
 async function documentInvitations(documentId: string, reader: Reader = db) {
   return reader
     .select()
@@ -419,13 +418,6 @@ function signedLayers(invitation: InvitationRow): FrozenPlacement[] {
     { ...signatureField(invitation.field), imageKey: invitation.imageKey! },
     ...textLayers(invitation.field),
   ];
-}
-function signingLinkText(invitation: InvitationRow) {
-  const url = `${config.APP_URL}/sign/${unseal(invitation.sealedToken)}`;
-  return {
-    url,
-    text: `Open your private signing link:\n${url}\n\nThis link expires on ${invitation.expiresAt.toISOString().slice(0, 10)}. You can upload or draw your signature.\n\nPaperSign`,
-  };
 }
 function mailPreview(
   invitation: InvitationRow,
