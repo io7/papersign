@@ -24,6 +24,7 @@ import {
 } from "./evidence-signature.js";
 import { reportError, setAlertSource } from "./alerts.js";
 import { emailCompletion } from "./completion-mail.js";
+import { processSigningReminders } from "./signing-reminders.js";
 setAlertSource("worker");
 // Fail at start, not at the first completed record, if the key is unusable.
 const signingKey = evidenceSigningKey();
@@ -235,6 +236,15 @@ async function reconcile() {
       "An evidence timestamp failed; the completed PDF is preserved",
     );
   }
+  // Last, so a mail problem never holds up exports or timestamps.
+  await processSigningReminders().catch((error) => {
+    console.error("PaperSign could not check signing reminders.");
+    void reportError(
+      "signing_reminders_failed",
+      "The worker could not check signing reminders",
+      { error: error.message },
+    );
+  });
 }
 await reconcile();
 const timer = setInterval(
