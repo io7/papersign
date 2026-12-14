@@ -21,6 +21,22 @@ an earlier request is signed or revoked. The document history records whether
 that email was sent (`turn_email_sent`) or failed (`turn_email_failed`); a
 failure never undoes the signature or revocation that caused it.
 
+With email configured, the worker also watches the current signer's link:
+
+- Two days before it expires, the signer gets one reminder with the same link
+  (`reminder_sent` or `reminder_failed`). Signers whose turn has not opened get
+  none.
+- When it expires, the owner gets one email with a button to the document,
+  where they renew the link or revoke the request (`expiry_notice_sent` or
+  `expiry_notice_failed`).
+- A renewed link is emailed to its signer straight away
+  (`invitation_email_accepted` with `sentWith: "invitation_reissued"`).
+
+Each of these goes out once per link expiry, so a renewed link or an opened turn
+can get its own reminder later. The owner gets none of them about their own
+link. Links that had already expired when this was installed get no late
+notice.
+
 ## Signatures and downloads
 
 - Newly uploaded PNGs automatically lose white and near-white backgrounds, with
@@ -67,3 +83,8 @@ content and existing consent records are preserved.
 Releases from before this migration cannot create invitations afterwards. Going
 back to one requires restoring the pre-migration database and files together
 with that release.
+
+`drizzle/0013_signing_reminders.sql` adds `invitation.reminder_sent_for` and
+`invitation.expiry_notice_sent_for`: the expiry each email was sent for. It
+marks links that had already expired as noticed. Earlier releases ignore both
+columns.

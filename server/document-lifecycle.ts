@@ -1,6 +1,10 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type {
+  FastifyBaseLogger,
+  FastifyInstance,
+  FastifyRequest,
+} from "fastify";
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db.js";
 import {
@@ -13,7 +17,11 @@ import {
   signatures,
   adminEvents,
 } from "./schema.js";
-import { config } from "./config.js";
+import { config, emailEnabled } from "./config.js";
+import { sendSecurityMail } from "./mail.js";
+import { reportError } from "./alerts.js";
+import { emailHtml } from "./email-design.js";
+import { SIGNING_LINK_MS, signingLinkText } from "./signing-link.js";
 import { requireAccountVerification } from "./account-security.js";
 import { renderPdf } from "./pdf.js";
 import { loadFile, seal, sha256 } from "./storage.js";
@@ -127,6 +135,72 @@ export async function recordOwnerAcceptance(
     fields: { layers: portableLayers },
   });
   return review;
+}
+/**
+ * Emails a renewed link to its signer, so the owner does not have to send it
+ * separately. Runs after the new link is committed, so a failed email never
+ * undoes it; the outcome is kept in the history and returned to the owner.
+ */
+async function emailRenewedLink(
+  renewed: {
+    invitation: typeof invitations.$inferSelect;
+    document: Document;
+    waiting: boolean;
+  },
+  owner: { id: string; name: string },
+  log: FastifyBaseLogger,
+): Promise<"sent" | "failed"> {
+  const { invitation, document } = renewed;
+  const link = signingLinkText(invitation);
+  const turn = renewed.waiting
+    ? "Your turn opens once the earlier signers have finished, and PaperSign will email you when it does."
+    : "You can sign it now.";
+  const text = `Hello ${invitation.name},\n\n${owner.name} has sent you a new link to sign “${document.name}”. The old link no longer works. ${turn}\n\n${link.text}`;
+  let outcome: "sent" | "failed" = "sent";
+  try {
+    await sendSecurityMail({
+      to: invitation.email,
+      subject: `New signing link for ${document.name}`,
+      text,
+      html: emailHtml(text, {
+        heading: "Your new signing link",
+        preview: `${owner.name} sent you a new link to sign ${document.name}.`,
+        action: { label: "Review document", url: link.url },
+      }),
+      label: "Renewed link email",
+    });
+  } catch {
+    outcome = "failed";
+    log.warn(
+      { documentId: document.id, invitationId: invitation.id },
+      "Could not email the renewed link",
+    );
+  }
+  const event =
+    outcome === "sent"
+      ? "invitation_email_accepted"
+      : "invitation_email_failed";
+  await db
+    .insert(audit)
+    .values({
+      id: randomUUID(),
+      documentId: document.id,
+      actor: owner.id,
+      event,
+      details: { invitationId: invitation.id, sentWith: "invitation_reissued" },
+    })
+    .catch((error) => {
+      log.error(
+        { documentId: document.id, invitationId: invitation.id, event },
+        "Could not record the renewed link email",
+      );
+      void reportError(
+        "history_write_failed",
+        "Could not record a renewed link email in the document history",
+        { documentId: document.id, event, error: error.message },
+      );
+    });
+  return outcome;
 }
 export async function registerDocumentLifecycleRoutes(
   app: FastifyInstance,
@@ -478,7 +552,7 @@ export async function registerDocumentLifecycleRoutes(
           .uuid()
           .parse((req.params as { invitationId: string }).invitationId);
       requireAccountVerification(u);
-      return db.transaction(async (tx) => {
+      const renewed = await db.transaction(async (tx) => {
         const document = await locked(id, u.id, tx, body.revision);
         if (document.status !== "awaiting" || document.deletedAt)
           fail(409, "This signing request is no longer active.");
@@ -491,15 +565,27 @@ export async function registerDocumentLifecycleRoutes(
         if (!invitation || invitation.state !== "pending")
           fail(409, "Only an unfinished invitation can be reissued.");
         const token = randomBytes(32).toString("base64url"),
-          expiresAt = new Date(Date.now() + 7 * 86400_000);
-        await tx
+          expiresAt = new Date(Date.now() + SIGNING_LINK_MS);
+        const [updated] = await tx
           .update(invitations)
           .set({
             tokenHash: sha256(token),
             sealedToken: seal(token),
             expiresAt,
           })
-          .where(eq(invitations.id, invitationId));
+          .where(eq(invitations.id, invitationId))
+          .returning();
+        const earlier = await tx
+          .select({ id: invitations.id })
+          .from(invitations)
+          .where(
+            and(
+              eq(invitations.documentId, id),
+              eq(invitations.state, "pending"),
+              lt(invitations.signingOrder, invitation.signingOrder),
+            ),
+          )
+          .limit(1);
         await tx
           .update(documents)
           .set({ revision: document.revision + 1, updatedAt: new Date() })
@@ -516,8 +602,23 @@ export async function registerDocumentLifecycleRoutes(
             oldTokenHash: invitation.tokenHash,
           },
         });
-        return { url: `${config.APP_URL}/sign/${token}`, expiresAt };
+        return {
+          url: `${config.APP_URL}/sign/${token}`,
+          expiresAt,
+          invitation: updated,
+          document,
+          waiting: earlier.length > 0,
+        };
       });
+      const invitationEmail =
+        emailEnabled && renewed.invitation.email !== u.email.toLowerCase()
+          ? await emailRenewedLink(renewed, u, req.log)
+          : null;
+      return {
+        url: renewed.url,
+        expiresAt: renewed.expiresAt,
+        invitationEmail,
+      };
     },
   );
   app.get("/api/documents/trash/list", async (req) => {

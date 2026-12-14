@@ -69,6 +69,7 @@ import {
   assertStorageBudget,
 } from "../server/storage-usage.js";
 import { samplePdf } from "./fixtures.js";
+import { waitForTestMail } from "./helpers/test-mail.js";
 let app: FastifyInstance,
   owner: string,
   outsider: string,
@@ -322,6 +323,7 @@ describe("Record lifecycle, privacy requests and derived storage", () => {
         })
       ).statusCode,
     ).toBe(409);
+    const mailStart = Date.now();
     const renewed = await req(
       `/documents/${id}/invitations/${invitationId}/reissue`,
       owner,
@@ -331,6 +333,21 @@ describe("Record lifecycle, privacy requests and derived storage", () => {
     const next = renewed.json().url.split("/").pop();
     expect(next).not.toBe(token);
     expect((await req(`/sign/${token}`)).statusCode).toBe(404);
+    // The signer gets the new link without the owner sending it.
+    expect(renewed.json().invitationEmail).toBe("sent");
+    const renewedMail = await waitForTestMail(
+      "signer@example.invalid",
+      "New signing link for Request fixture.pdf",
+      mailStart,
+    );
+    expect(renewedMail.text).toContain(`/sign/${next}`);
+    expect(renewedMail.text).toContain("The old link no longer works.");
+    expect(renewedMail.text).not.toContain(`/sign/${token}`);
+    expect(
+      (await db.select().from(audit).where(eq(audit.documentId, id)))
+        .filter((event) => event.event === "invitation_email_accepted")
+        .map((event) => event.details),
+    ).toEqual([{ invitationId, sentWith: "invitation_reissued" }]);
     expect(
       (
         await req(`/documents/${id}/cancel`, owner, {
