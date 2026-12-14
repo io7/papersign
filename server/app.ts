@@ -299,6 +299,9 @@ async function freeze(
   });
 }
 type InvitationRow = typeof invitations.$inferSelect;
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+/** How long a signing link lasts once the signer's turn has opened. */
+const SIGNING_LINK_MS = 7 * 86400_000;
 async function documentInvitations(documentId: string, reader: Reader = db) {
   return reader
     .select()
@@ -465,14 +468,64 @@ function turnMail(
     }),
   };
 }
-/** Requests that could not be signed before a change and can be signed after it. */
+/** A pending request with no earlier pending request: it is this signer's turn. */
+function turnIsOpen(invitation: InvitationRow, recipients: InvitationRow[]) {
+  return (
+    invitation.state === "pending" &&
+    !signingProgress(invitation, recipients).waitingForSigners
+  );
+}
+/**
+ * Requests whose turn opened with a change. A link that ran out while its
+ * signer waited still counts: startTurns gives it a new expiry.
+ */
 function newTurns(before: InvitationRow[], after: InvitationRow[]) {
-  const readyBefore = new Set(
-    before.filter((r) => signingProgress(r, before).canSign).map((r) => r.id),
+  const openBefore = new Set(
+    before.filter((r) => turnIsOpen(r, before)).map((r) => r.id),
   );
-  return after.filter(
-    (r) => !readyBefore.has(r.id) && signingProgress(r, after).canSign,
-  );
+  return after.filter((r) => !openBefore.has(r.id) && turnIsOpen(r, after));
+}
+/**
+ * A signer's seven days start when their turn opens, so time the earlier
+ * signers take never uses up a later signer's link. The link stays the same.
+ * Runs inside the transaction that opened the turns and returns the updated
+ * requests, so the turn email gives the new date.
+ */
+async function startTurns(
+  tx: Transaction,
+  documentId: string,
+  actorId: string,
+  opened: InvitationRow[],
+) {
+  const expiresAt = new Date(Date.now() + SIGNING_LINK_MS);
+  const started: InvitationRow[] = [];
+  for (const invitation of opened) {
+    const [extended] = await tx
+      .update(invitations)
+      .set({ expiresAt })
+      .where(
+        and(
+          eq(invitations.id, invitation.id),
+          eq(invitations.state, "pending"),
+        ),
+      )
+      .returning();
+    if (!extended) continue;
+    await tx.insert(audit).values({
+      id: randomUUID(),
+      documentId,
+      actor: actorId,
+      event: "invitation_extended",
+      details: {
+        invitationId: invitation.id,
+        signingOrder: invitation.signingOrder,
+        previousExpiresAt: invitation.expiresAt.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+      },
+    });
+    started.push(extended);
+  }
+  return started;
 }
 /**
  * Emails each signer whose turn opened because an earlier request was signed or revoked.
@@ -1360,7 +1413,7 @@ export async function buildApp() {
             field: { ...r.field, textFields: r.textFields },
             tokenHash: sha256(token),
             sealedToken: seal(token),
-            expiresAt: new Date(Date.now() + 7 * 86400000),
+            expiresAt: new Date(Date.now() + SIGNING_LINK_MS),
           };
         });
         const result = await tx.insert(invitations).values(rows).returning();
@@ -1426,7 +1479,7 @@ export async function buildApp() {
           .select()
           .from(invitations)
           .where(eq(invitations.documentId, id));
-        due = newTurns(before, remaining);
+        due = await startTurns(tx, id, u.id, newTurns(before, remaining));
         await tx
           .update(documents)
           .set({
@@ -1950,7 +2003,12 @@ export async function buildApp() {
                 eq(invitations.state, "pending"),
               ),
             );
-          due = newTurns(before, remaining);
+          due = await startTurns(
+            tx,
+            document.id,
+            r.id,
+            newTurns(before, remaining),
+          );
           await tx
             .update(documents)
             .set({

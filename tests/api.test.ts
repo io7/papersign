@@ -1092,6 +1092,153 @@ describe("Private accounts, persistent signatures, PDF exports and signing links
         .status,
     ).toBe("completed");
   });
+  it("starts a later signer's seven days when their turn opens", async () => {
+    const database = new URL(config.DATABASE_URL);
+    expect(["127.0.0.1", "localhost", "[::1]"]).toContain(database.hostname);
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([new Uint8Array(await samplePdf(false))], {
+        type: "application/pdf",
+      }),
+      `turn-expiry-${unique}.pdf`,
+    );
+    const uploaded = await request("/documents", cookieA, "POST", form);
+    expect(uploaded.status).toBe(201);
+    const document = await uploaded.json();
+    const emails = [0, 1, 2].map(
+      (index) => `turn-${index}-${unique}@example.invalid`,
+    );
+    const created = await request(
+      `/documents/${document.id}/invitations`,
+      cookieA,
+      "POST",
+      {
+        revision: document.revision,
+        recipients: ["First", "Second", "Third"].map((name, index) => ({
+          name: `${name} signer`,
+          email: emails[index],
+          field: {
+            id: randomUUID(),
+            pageIndex: 0,
+            x: 0.1,
+            y: 0.3 + index * 0.2,
+            width: 0.25,
+            height: 0.08,
+          },
+        })),
+      },
+    );
+    expect(created.status, await created.clone().text()).toBe(201);
+    const invitations = await created.json();
+    const tokens = invitations.map((invitation: any) =>
+      invitation.url.split("/").pop(),
+    );
+    const mailStart = Date.now();
+    // The first signer has used six of the seven days, and the third signer's
+    // link ran out while they waited. Time travel only this new fixture.
+    const client = new Client({ connectionString: config.DATABASE_URL });
+    await client.connect();
+    try {
+      for (const [index, offset] of [
+        [1, "1 day"],
+        [2, "-1 minute"],
+      ] as const) {
+        const moved = await client.query(
+          "update invitation set expires_at = now() + $4::interval where id = $1 and document_id = $2 and email = $3 and state = 'pending' returning id",
+          [invitations[index].id, document.id, emails[index], offset],
+        );
+        expect(moved.rowCount).toBe(1);
+      }
+    } finally {
+      await client.end();
+    }
+    const expiries = async () =>
+      (
+        await (await request(`/documents/${document.id}`, cookieA)).json()
+      ).invitations.map((invitation: any) => invitation.expiresAt as string);
+    const waitingExpiries = await expiries();
+    const week = 7 * 86400_000;
+    const expectFreshWeek = (expiresAt: string, openedAt: number) => {
+      const at = new Date(expiresAt).getTime();
+      expect(at).toBeGreaterThanOrEqual(openedAt + week - 1000);
+      expect(at).toBeLessThanOrEqual(Date.now() + week + 1000);
+    };
+    const expiryLine = (expiresAt: string) =>
+      `This link expires on ${expiresAt.slice(0, 10)}.`;
+
+    // A signature opens the second turn with a full seven days on the same link.
+    await verifyApiRecipient(tokens[0], emails[0]);
+    const first = await (await request(`/sign/${tokens[0]}`)).json();
+    const secondOpenedAt = Date.now();
+    const signed = await request(`/sign/${tokens[0]}`, "", "POST", {
+      name: "First signer",
+      consent: true,
+      revision: first.revision,
+      png,
+    });
+    expect(signed.status, await signed.clone().text()).toBe(200);
+    const afterFirst = await expiries();
+    expectFreshWeek(afterFirst[1], secondOpenedAt);
+    // A signer whose turn has not opened keeps their date until it does.
+    expect(afterFirst[2]).toBe(waitingExpiries[2]);
+    const secondTurn = await waitForTestMail(
+      emails[1],
+      "Your turn to sign",
+      mailStart,
+    );
+    expect(secondTurn.text).toContain(`/sign/${tokens[1]}`);
+    expect(secondTurn.text).toContain(expiryLine(afterFirst[1]));
+
+    // A revocation opens the third turn, even though that link ran out while
+    // the third signer waited.
+    expect((await request(`/sign/${tokens[2]}`)).status).toBe(404);
+    const thirdOpenedAt = Date.now();
+    expect(
+      (
+        await request(
+          `/documents/${document.id}/invitations/${invitations[1].id}/revoke`,
+          cookieA,
+          "POST",
+          {},
+        )
+      ).status,
+    ).toBe(200);
+    const afterRevoke = await expiries();
+    expectFreshWeek(afterRevoke[2], thirdOpenedAt);
+    const third = await (await request(`/sign/${tokens[2]}`)).json();
+    expect([third.signingStatus, third.canSign]).toEqual(["ready", true]);
+    const thirdTurn = await waitForTestMail(
+      emails[2],
+      "Your turn to sign",
+      mailStart,
+    );
+    expect(thirdTurn.text).toContain(`/sign/${tokens[2]}`);
+    expect(thirdTurn.text).toContain(expiryLine(afterRevoke[2]));
+
+    // The history keeps the old and the new date for each opened turn.
+    const history = await (
+      await request(`/documents/${document.id}/history`, cookieA)
+    ).json();
+    expect(
+      history
+        .filter((event: any) => event.event === "invitation_extended")
+        .map((event: any) => event.details),
+    ).toEqual([
+      {
+        invitationId: invitations[1].id,
+        signingOrder: 2,
+        previousExpiresAt: new Date(waitingExpiries[1]).toISOString(),
+        expiresAt: new Date(afterFirst[1]).toISOString(),
+      },
+      {
+        invitationId: invitations[2].id,
+        signingOrder: 3,
+        previousExpiresAt: new Date(waitingExpiries[2]).toISOString(),
+        expiresAt: new Date(afterRevoke[2]).toISOString(),
+      },
+    ]);
+  });
   it("serializes an owner revocation racing a signature without advancing the document twice", async () => {
     const form = new FormData();
     form.append(

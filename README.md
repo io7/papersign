@@ -188,8 +188,8 @@ tells that person it is their turn. The owner can refresh the signer list
 to see who is ready, waiting, signed, revoked or expired.
 
 Creating links fixes the document and signing order. Each link expires seven days
-after creation, including time spent waiting. An expired earlier request blocks
-later signers until the owner reissues or revokes it. Reissue replaces the old
+after that signer's turn opens; time spent waiting does not count. An expired
+earlier request blocks later signers until the owner reissues or revokes it. Reissue replaces the old
 link. Revoking a request skips that person;
 the finished PDF includes only the people who signed. A changed document revision
 requires the recipient to review the updated PDF before signing.
