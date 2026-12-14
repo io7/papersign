@@ -1,5 +1,7 @@
 /** Evidence proves internal consistency. Origin requires a separately retained receipt or trust anchor. */
 export const EVIDENCE_FORMAT = "papersign-evidence-v1" as const;
+/** Records with a decline use v2, so an older verifier refuses them clearly. */
+export const EVIDENCE_FORMAT_WITH_DECLINES = "papersign-evidence-v2" as const;
 export interface EvidenceFile {
   name: string;
   sha256: string;
@@ -13,7 +15,7 @@ export interface EvidenceRecord {
   id: string;
   documentId: string;
   sequence: number;
-  kind: "review" | "acceptance" | "finalization";
+  kind: "review" | "acceptance" | "decline" | "finalization";
   actor: string;
   revision: number;
   createdAt: string;
@@ -23,7 +25,7 @@ export interface EvidenceRecord {
   hash: string;
 }
 export interface EvidenceManifest {
-  format: typeof EVIDENCE_FORMAT;
+  format: typeof EVIDENCE_FORMAT | typeof EVIDENCE_FORMAT_WITH_DECLINES;
   document: {
     id: string;
     name: string;
@@ -35,7 +37,11 @@ export interface EvidenceManifest {
   finalPdf: EvidenceFile;
   originalPdf: EvidenceFile;
   outcome:
-    "all-signed" | "completed-with-revocations" | "owner-signed" | "cancelled";
+    | "all-signed"
+    | "completed-with-revocations"
+    | "completed-with-declines"
+    | "owner-signed"
+    | "cancelled";
   participants: Array<{
     id: string;
     name: string;

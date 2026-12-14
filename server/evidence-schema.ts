@@ -44,7 +44,7 @@ export const evidenceRecords = pgTable(
     check("evidence_sequence_positive", sql`${t.sequence} > 0`),
     check(
       "evidence_kind_valid",
-      sql`${t.kind} in ('review', 'acceptance', 'finalization')`,
+      sql`${t.kind} in ('review', 'acceptance', 'decline', 'finalization')`,
     ),
   ],
 );

@@ -136,16 +136,17 @@ export function registerRecipientRecordRoutes(app: FastifyInstance) {
         .from(invitations)
         .where(eq(invitations.documentId, document.id))
         .orderBy(asc(invitations.signingOrder));
+      let outcome = "all-signed";
+      if (document.status === "cancelled") outcome = "cancelled";
+      else if (participants.some((p) => p.state === "declined"))
+        outcome = "completed-with-declines";
+      else if (participants.some((p) => p.state === "revoked"))
+        outcome = "completed-with-revocations";
       return {
         state: "ready",
         evidenceComplete: false,
         documentName: document.name,
-        outcome:
-          document.status === "cancelled"
-            ? "cancelled"
-            : participants.some((p) => p.state === "revoked")
-              ? "completed-with-revocations"
-              : "all-signed",
+        outcome,
         participants,
       };
     }

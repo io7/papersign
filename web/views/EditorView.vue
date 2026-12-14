@@ -11,6 +11,7 @@ import {
 import { useRoute, useRouter, onBeforeRouteLeave } from "vue-router";
 import {
   ArrowLeft,
+  ArrowRight,
   ArrowUp,
   ArrowDown,
   Ban,
@@ -168,10 +169,19 @@ const signedCount = computed(
     invitations.value.filter((invitation) => invitation.state === "signed")
       .length,
 );
+// A decline the owner continued without no longer counts, like a revocation.
 const activeCount = computed(
   () =>
-    invitations.value.filter((invitation) => invitation.state !== "revoked")
-      .length,
+    invitations.value.filter(
+      (invitation) =>
+        invitation.state !== "revoked" && !invitation.continuedWithoutAt,
+    ).length,
+);
+const isBlockingDecline = (invitation: Invitation) =>
+  invitation.state === "declined" && !invitation.continuedWithoutAt;
+// Signing stops at a decline until the owner cancels or continues without them.
+const declinedSigner = computed(() =>
+  invitations.value.find(isBlockingDecline),
 );
 const currentSigner = computed(() =>
   invitations.value.find((invitation) => invitation.canSign),
@@ -673,15 +683,21 @@ function signingStatus(invitation: Invitation) {
       // The first earlier signer who still has to act is the one holding this up.
       const before = invitations.value.find(
         (other) =>
-          other.state === "pending" &&
+          (other.state === "pending" || isBlockingDecline(other)) &&
           other.signingOrder < invitation.signingOrder,
       );
+      if (before?.state === "declined")
+        return `Stopped · ${before.name} declined`;
       return `Waiting for ${before?.name ?? "previous signer"} · expires ${expires}`;
     }
     case "expired":
       return `Link expired ${expires}`;
     case "revoked":
       return "Revoked";
+    case "declined":
+      if (invitation.continuedWithoutAt)
+        return `Declined ${formatDate(invitation.declinedAt!)} · skipped`;
+      return `Declined ${formatDate(invitation.declinedAt!)}`;
   }
 }
 async function createInvitations() {
@@ -842,6 +858,28 @@ async function revoke(invitation: Invitation) {
     });
     await reload();
     notice.value = "Signing link revoked.";
+  } catch (e) {
+    error.value = errorMessage(e);
+  } finally {
+    busy.value = false;
+  }
+}
+async function continueWithout(invitation: Invitation) {
+  if (
+    !window.confirm(
+      `Continue without ${invitation.name}? The next person in the signing order gets their turn, and ${invitation.name} will not sign this document.`,
+    )
+  )
+    return;
+  busy.value = true;
+  error.value = "";
+  try {
+    await api(`/documents/${id}/invitations/${invitation.id}/continue`, {
+      method: "POST",
+      body: "{}",
+    });
+    await reload();
+    notice.value = `Signing continues without ${invitation.name}.`;
   } catch (e) {
     error.value = errorMessage(e);
   } finally {
@@ -1353,7 +1391,11 @@ async function sendEmail() {
           <h2>Signing order</h2>
           <p class="signing-progress" aria-live="polite">
             {{ signedCount }} of {{ activeCount }} active signers have signed.
-            <template v-if="currentSigner"
+            <template v-if="declinedSigner"
+              >{{ declinedSigner.name }} declined to sign. Signing has stopped
+              until you cancel the request or continue without them.</template
+            >
+            <template v-else-if="currentSigner"
               >{{ currentSigner.name }} is next.</template
             >
             <template v-else-if="expiredSigner"
@@ -1381,7 +1423,10 @@ async function sendEmail() {
                   :size="15"
                 />
                 <X
-                  v-else-if="invitation.signingStatus === 'revoked'"
+                  v-else-if="
+                    invitation.signingStatus === 'revoked' ||
+                    invitation.signingStatus === 'declined'
+                  "
                   :size="14"
                 />
                 <template v-else>{{ invitation.signingOrder }}</template>
@@ -1391,7 +1436,7 @@ async function sendEmail() {
                   <strong>{{ invitation.name }}</strong>
                   <!-- Kept apart from the everyday buttons: it cannot be undone. -->
                   <button
-                    v-if="invitation.state === 'pending'"
+                    v-if="invitation.state === 'pending' && !declinedSigner"
                     class="text-button step-revoke"
                     :aria-label="`Revoke signing link for ${invitation.name}`"
                     :disabled="busy"
@@ -1402,6 +1447,24 @@ async function sendEmail() {
                 </div>
                 <span class="recipient-email">{{ invitation.email }}</span>
                 <span class="step-state">{{ signingStatus(invitation) }}</span>
+                <template v-if="invitation.state === 'declined'">
+                  <p v-if="invitation.declineReason" class="decline-reason">
+                    “{{ invitation.declineReason }}”
+                  </p>
+                  <div
+                    v-if="isBlockingDecline(invitation)"
+                    class="step-actions"
+                  >
+                    <button
+                      class="button small secondary"
+                      :disabled="busy"
+                      @click="continueWithout(invitation)"
+                    >
+                      <ArrowRight :size="15" />Continue without
+                      {{ invitation.name }}
+                    </button>
+                  </div>
+                </template>
                 <div v-if="invitation.state === 'pending'" class="step-actions">
                   <button
                     v-if="invitation.signingStatus === 'expired'"
@@ -1824,6 +1887,15 @@ async function sendEmail() {
 .is-revoked > .step-mark {
   background: #f0f2ef;
   color: var(--muted);
+}
+.is-declined > .step-mark {
+  background: #f3e7e5;
+  color: #8c4942;
+}
+.decline-reason {
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-size: 13px;
 }
 .step-body {
   display: grid;

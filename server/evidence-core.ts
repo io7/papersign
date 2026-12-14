@@ -45,7 +45,14 @@ export function createReceipt(manifest: EvidenceManifest): EvidenceReceipt {
 }
 
 export function verifyEvidenceManifest(manifest: EvidenceManifest) {
-  if (manifest.format !== "papersign-evidence-v1" || !manifest.records.length)
+  // v2 is v1 with declines; records without a decline stay v1, so an older
+  // verifier refuses a decline with this message instead of a mismatch.
+  if (
+    !["papersign-evidence-v1", "papersign-evidence-v2"].includes(
+      manifest.format,
+    ) ||
+    !manifest.records.length
+  )
     throw new Error("Unsupported or empty evidence manifest.");
   const files = new Map(manifest.files.map((file) => [file.name, file]));
   if (files.size !== manifest.files.length)
@@ -70,6 +77,7 @@ export function verifyEvidenceManifest(manifest: EvidenceManifest) {
   let previousHash: string | null = null;
   const byId = new Map<string, EvidenceRecord>();
   const accepted = new Set<string>();
+  const declined = new Set<string>();
   let finalizations = 0;
   for (let i = 0; i < manifest.records.length; i++) {
     const record = manifest.records[i];
@@ -100,7 +108,8 @@ export function verifyEvidenceManifest(manifest: EvidenceManifest) {
         review.actor !== record.actor ||
         review.revision !== record.revision ||
         review.body.pdfSha256 !== record.body.reviewedPdfSha256 ||
-        accepted.has(record.actor)
+        accepted.has(record.actor) ||
+        declined.has(record.actor)
       )
         throw new Error(
           "Acceptance is not bound to its signer's reviewed PDF.",
@@ -153,6 +162,56 @@ export function verifyEvidenceManifest(manifest: EvidenceManifest) {
           "Acceptance authentication does not match a document participant.",
         );
       accepted.add(record.actor);
+    } else if (record.kind === "decline") {
+      // Kept like an acceptance: who declined, how they proved their mailbox,
+      // which PDF they were shown, and their reason in their own words.
+      const review = byId.get(String(record.body.reviewId));
+      if (
+        !review ||
+        review.kind !== "review" ||
+        review.actor !== record.actor ||
+        review.revision !== record.revision ||
+        review.body.pdfSha256 !== record.body.reviewedPdfSha256 ||
+        accepted.has(record.actor) ||
+        declined.has(record.actor)
+      )
+        throw new Error("Decline is not bound to its signer's reviewed PDF.");
+      const authentication = record.body.authentication as
+        | {
+            method?: string;
+            email?: string;
+            verifiedAt?: string;
+            checkedAt?: string;
+          }
+        | undefined;
+      let authenticationTime: string | undefined;
+      if (authentication?.method === "verified-account")
+        authenticationTime = authentication.checkedAt;
+      else if (
+        authentication?.method === "email-one-time-code" ||
+        authentication?.method === "account-authenticator"
+      )
+        authenticationTime = authentication.verifiedAt;
+      const participant = manifest.participants.find(
+        (person) => person.id === record.actor,
+      );
+      if (
+        !authentication?.email ||
+        !authenticationTime ||
+        !Number.isFinite(Date.parse(authenticationTime)) ||
+        participant?.state !== "declined" ||
+        authentication.email.toLowerCase() !== participant.email.toLowerCase()
+      )
+        throw new Error(
+          "Decline authentication does not match a document participant.",
+        );
+      const reason = record.body.reason;
+      if (
+        reason !== null &&
+        (typeof reason !== "string" || reason.length > 500)
+      )
+        throw new Error("The decline reason is invalid.");
+      declined.add(record.actor);
     } else if (record.kind === "finalization") {
       finalizations++;
       if (
@@ -181,24 +240,29 @@ export function verifyEvidenceManifest(manifest: EvidenceManifest) {
   if (
     signed.some((participant) => !accepted.has(participant.id)) ||
     manifest.participants.some(
-      (participant) => !["signed", "revoked"].includes(participant.state),
+      (participant) =>
+        participant.state === "declined" && !declined.has(participant.id),
+    ) ||
+    manifest.participants.some(
+      (participant) =>
+        !["signed", "revoked", "declined"].includes(participant.state),
     )
   )
     throw new Error(
-      "Participant completion does not match the recorded acceptances.",
+      "Participant completion does not match the recorded acceptances and declines.",
     );
+  if ((manifest.format === "papersign-evidence-v2") !== declined.size > 0)
+    throw new Error("The evidence format does not match its declines.");
   if (!["completed", "cancelled"].includes(manifest.document.status))
     throw new Error("The document workflow has not finished.");
-  const expectedOutcome =
-    manifest.document.status === "cancelled"
-      ? "cancelled"
-      : manifest.participants.length === 0
-        ? "owner-signed"
-        : manifest.participants.some(
-              (participant) => participant.state === "revoked",
-            )
-          ? "completed-with-revocations"
-          : "all-signed";
+  let expectedOutcome = "all-signed";
+  if (manifest.document.status === "cancelled") expectedOutcome = "cancelled";
+  else if (manifest.participants.length === 0) expectedOutcome = "owner-signed";
+  else if (declined.size) expectedOutcome = "completed-with-declines";
+  else if (
+    manifest.participants.some((participant) => participant.state === "revoked")
+  )
+    expectedOutcome = "completed-with-revocations";
   if (manifest.outcome !== expectedOutcome)
     throw new Error("The stated signing outcome is incorrect.");
   if (

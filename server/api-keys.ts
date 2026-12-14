@@ -39,6 +39,7 @@ const ALLOWED_ROUTES = new Set([
   "POST /api/documents/:id/invitations/:invitationId/email",
   "POST /api/documents/:id/invitations/:invitationId/reissue",
   "POST /api/documents/:id/invitations/:invitationId/revoke",
+  "POST /api/documents/:id/invitations/:invitationId/continue",
   "POST /api/documents/:id/cancel",
   "POST /api/documents/:id/deletion-request",
   "GET /api/documents/:id/history",

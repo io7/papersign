@@ -214,6 +214,11 @@ export const invitations = pgTable(
     // new expiry (a reissue or an opened turn) allows a new one.
     reminderSentFor: time("reminder_sent_for"),
     expiryNoticeSentFor: time("expiry_notice_sent_for"),
+    // A declined request stops the document until the owner cancels it or
+    // continues without this signer (continued_without_at).
+    declinedAt: time("declined_at"),
+    declineReason: text("decline_reason"),
+    continuedWithoutAt: time("continued_without_at"),
     signedAt: time("signed_at"),
     signedName: text("signed_name"),
     imageKey: text("image_key"),

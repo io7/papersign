@@ -156,6 +156,35 @@ describe("Signing reminders and expiry notices", () => {
     ]);
   });
 
+  it("sends nothing about later signers while a decline waits for the owner", async () => {
+    const next = `decline-next-${unique}@example.invalid`;
+    const { id, rows } = await signingRequest(`Declined ${unique}.pdf`, [
+      {
+        name: "Jordan Lee",
+        email: `decliner-${unique}@example.invalid`,
+        expiresInMs: 86400_000,
+      },
+      { name: "Sam Rivera", email: next, expiresInMs: 86400_000 },
+    ]);
+    await db
+      .update(invitations)
+      .set({ state: "declined", declinedAt: new Date() })
+      .where(eq(invitations.id, rows[0].row.id));
+    await processSigningReminders();
+    expect(await history(id, "reminder_sent")).toEqual([]);
+    // Once the owner continues without them, the next signer is current.
+    await db
+      .update(invitations)
+      .set({ continuedWithoutAt: new Date() })
+      .where(eq(invitations.id, rows[0].row.id));
+    await processSigningReminders();
+    expect(
+      (await history(id, "reminder_sent")).map(
+        (event) => (event.details as { invitationId: string }).invitationId,
+      ),
+    ).toEqual([rows[1].row.id]);
+  });
+
   it("sends the owner no reminder or notice about their own link", async () => {
     const { id } = await signingRequest(`Own link ${unique}.pdf`, [
       { name: "Alex Morgan", email: ownerEmail, expiresInMs: 86400_000 },

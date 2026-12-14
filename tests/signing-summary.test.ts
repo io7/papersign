@@ -45,6 +45,41 @@ describe("Signing progress in the document list", () => {
     });
   });
 
+  it("says who declined while the document waits, and leaves them out once the owner continues", () => {
+    const stopped = signingSummaries(
+      [
+        request("f", "Alex Morgan", "signed", 1),
+        {
+          ...request("f", "Jordan Lee", "declined", 2),
+          continuedWithoutAt: null,
+        },
+        request("f", "Sam Rivera", "pending", 3),
+      ],
+      now,
+    );
+    expect(stopped.get("f")).toEqual({
+      signed: 1,
+      total: 3,
+      current: { name: "Jordan Lee", expired: false, declined: true },
+    });
+    const continued = signingSummaries(
+      [
+        request("g", "Alex Morgan", "signed", 1),
+        {
+          ...request("g", "Jordan Lee", "declined", 2),
+          continuedWithoutAt: earlier,
+        },
+        request("g", "Sam Rivera", "pending", 3),
+      ],
+      now,
+    );
+    expect(continued.get("g")).toEqual({
+      signed: 1,
+      total: 2,
+      current: { name: "Sam Rivera", expired: false },
+    });
+  });
+
   it("keeps documents apart and has no current signer when all have signed", () => {
     const summaries = signingSummaries(
       [

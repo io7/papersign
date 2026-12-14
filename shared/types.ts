@@ -49,7 +49,7 @@ export interface Signature {
   createdAt: string;
 }
 export type SigningStatus =
-  "ready" | "waiting" | "signed" | "revoked" | "expired";
+  "ready" | "waiting" | "signed" | "revoked" | "declined" | "expired";
 export interface Invitation {
   id: string;
   name: string;
@@ -60,13 +60,20 @@ export interface Invitation {
   canSign: boolean;
   expiresAt: string;
   signedAt: string | null;
+  declinedAt: string | null;
+  declineReason: string | null;
+  /** When the owner continued without a signer who declined. */
+  continuedWithoutAt: string | null;
   field: SigningField;
   textFields?: RecipientTextField[];
   url?: string;
 }
 export interface SigningRequest {
   name: string;
+  /** The document owner's name, for "X will be told you declined". */
+  senderName: string;
   documentName: string;
+  declinedAt?: string | null;
   pages: PageInfo[];
   field: SigningField;
   textFields?: RecipientTextField[];
@@ -98,8 +105,11 @@ export interface SigningSummary {
   signed: number;
   /** Active (not revoked) signers. */
   total: number;
-  /** Whose turn it is; expired when their link ran out and holds up the rest. */
-  current?: { name: string; expired: boolean };
+  /**
+   * Whose turn it is; expired when their link ran out and holds up the rest,
+   * declined when they declined and the owner has not continued without them.
+   */
+  current?: { name: string; expired: boolean; declined?: boolean };
 }
 export interface ExportInfo {
   id: string;

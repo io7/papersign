@@ -26,6 +26,7 @@ async function mockRequest(
     /** The invited account has a saved signature, opened by the authenticator proof. */
     savedSignatures?: boolean;
     recordRequests?: number;
+    declined?: Record<string, unknown>;
   },
 ) {
   const pdf = await samplePdf(),
@@ -102,6 +103,12 @@ async function mockRequest(
             },
             body: pdf,
           });
+    if (path.endsWith("/decline")) {
+      state.declined = request.postDataJSON();
+      return route.fulfill({
+        json: { state: "declined", declineReceiptHash: "c".repeat(64) },
+      });
+    }
     if (request.method() === "POST") {
       state.accepted = request.postDataJSON();
       state.signed = true;
@@ -113,9 +120,13 @@ async function mockRequest(
         },
       });
     }
+    let requestState = "pending";
+    if (state.signed) requestState = "signed";
+    if (state.declined) requestState = "declined";
     return route.fulfill({
       json: {
         name: "Synthetic invited signer",
+        senderName: "Alex Morgan",
         documentName: "Synthetic signing-readiness agreement.pdf",
         pages: [{ width: 612, height: 792, rotation: 0 }],
         field: {
@@ -127,13 +138,13 @@ async function mockRequest(
           height: 0.1,
         },
         textFields: [],
-        state: state.signed ? "signed" : "pending",
+        state: requestState,
         completed: state.signed,
-        revision: state.signed ? 3 : 2,
+        revision: state.signed || state.declined ? 3 : 2,
         totalSigners: 1,
         signingOrder: 1,
-        signingStatus: state.signed ? "signed" : "ready",
-        canSign: !state.signed,
+        signingStatus: requestState === "pending" ? "ready" : requestState,
+        canSign: requestState === "pending",
         waitingForSigners: 0,
         verification: {
           required: true,
@@ -351,6 +362,49 @@ test("a viewer failure blocks consent; a loaded revision supplies the retained r
     page.getByRole("heading", { name: "Your signing record" }),
   ).toBeVisible();
   await capture(page, "completed-mobile");
+});
+
+test("the signer can decline the reviewed version with a reason, after a warning", async ({
+  page,
+}) => {
+  const state = {
+    verified: true,
+    failedPdf: false,
+    signed: false,
+    deliveryAvailable: true,
+    declined: undefined as Record<string, unknown> | undefined,
+  };
+  await mockRequest(page, state);
+  await page.goto(`/sign/${token}`);
+  await expect(page.locator(".pdf-overlay")).toBeVisible();
+  const link = page.getByRole("button", { name: "I won't sign this" });
+  await expect(link).toBeEnabled();
+  await link.click();
+  const dialog = page.getByRole("dialog", { name: "Decline to sign?" });
+  await expect(dialog).toContainText(
+    "Alex Morgan will be told you declined. You cannot undo this.",
+  );
+  // Going back declines nothing.
+  await dialog.getByRole("button", { name: "Go back" }).click();
+  await expect(dialog).toBeHidden();
+  expect(state.declined).toBeUndefined();
+  await link.click();
+  await dialog
+    .getByLabel("Reason (optional)")
+    .fill("The rent figure on page 2 is wrong.");
+  await capture(page, "decline-dialog-desktop");
+  await dialog.getByRole("button", { name: "Decline to sign" }).click();
+  await expect(
+    page.getByRole("heading", { name: "You declined to sign" }),
+  ).toBeVisible();
+  await expect(page.getByText("Alex Morgan has been told.")).toBeVisible();
+  expect(state.declined).toEqual({
+    reviewId,
+    revision: 2,
+    reason: "The rent figure on page 2 is wrong.",
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture(page, "declined-mobile");
 });
 
 test("the wait after sending a signing code does not hold back the signing-record code", async ({

@@ -20,8 +20,12 @@ import {
 } from "./helpers/signer-verification.js";
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { buildEvidenceArchive } from "../server/evidence-archive";
+import { verifyEvidenceDirectory } from "../server/evidence-verifier";
 import { PDFDict, PDFDocument, PDFName, PDFRawStream } from "pdf-lib";
 import { Client } from "pg";
 import sharp from "sharp";
@@ -1238,6 +1242,261 @@ describe("Private accounts, persistent signatures, PDF exports and signing links
         expiresAt: new Date(afterRevoke[2]).toISOString(),
       },
     ]);
+  });
+  it("lets the current signer decline, stops the document, and keeps the decline as evidence when the owner continues", async () => {
+    const name = `decline-${unique}.pdf`;
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([new Uint8Array(await samplePdf(false))], {
+        type: "application/pdf",
+      }),
+      name,
+    );
+    const uploaded = await request("/documents", cookieA, "POST", form);
+    expect(uploaded.status).toBe(201);
+    const document = await uploaded.json();
+    const emails = [0, 1, 2].map(
+      (index) => `decline-${index}-${unique}@example.invalid`,
+    );
+    const created = await request(
+      `/documents/${document.id}/invitations`,
+      cookieA,
+      "POST",
+      {
+        revision: document.revision,
+        recipients: ["First", "Second", "Third"].map((label, index) => ({
+          name: `${label} signer`,
+          email: emails[index],
+          field: {
+            id: randomUUID(),
+            pageIndex: 0,
+            x: 0.1,
+            y: 0.3 + index * 0.2,
+            width: 0.25,
+            height: 0.08,
+          },
+        })),
+      },
+    );
+    expect(created.status, await created.clone().text()).toBe(201);
+    const invitations = await created.json();
+    const tokens = invitations.map((invitation: any) =>
+      invitation.url.split("/").pop(),
+    );
+    const mailStart = Date.now();
+    const sign = async (index: number) => {
+      await verifyApiRecipient(tokens[index], emails[index]);
+      const details = await (await request(`/sign/${tokens[index]}`)).json();
+      const signed = await request(`/sign/${tokens[index]}`, "", "POST", {
+        name: invitations[index].name,
+        consent: true,
+        revision: details.revision,
+        png,
+      });
+      expect(signed.status, await signed.clone().text()).toBe(200);
+    };
+    const decline = (index: number, body: Record<string, unknown>) =>
+      request(`/sign/${tokens[index]}/decline`, "", "POST", body);
+    const ownerView = async () =>
+      (await request(`/documents/${document.id}`, cookieA)).json();
+    await sign(0);
+
+    // Only the signer whose turn it is can decline, and only after the mailbox check.
+    const waiting = await (await request(`/sign/${tokens[2]}`)).json();
+    expect(
+      (await decline(2, { revision: waiting.revision, reviewId: randomUUID() }))
+        .status,
+    ).toBe(409);
+    const current = await (await request(`/sign/${tokens[1]}`)).json();
+    expect(current.senderName).toBe("owner");
+    expect(
+      (await decline(1, { revision: current.revision, reviewId: randomUUID() }))
+        .status,
+    ).toBe(403);
+    const { reviewId } = await verifyApiRecipient(tokens[1], emails[1]);
+    expect(
+      (
+        await decline(1, {
+          revision: current.revision,
+          reviewId,
+          reason: "x".repeat(501),
+        })
+      ).status,
+    ).toBe(400);
+    const reason = "The rent figure on page 2 is wrong.";
+    const declined = await decline(1, {
+      revision: current.revision,
+      reviewId,
+      reason,
+    });
+    expect(declined.status, await declined.clone().text()).toBe(200);
+    expect(
+      (await decline(1, { revision: current.revision + 1, reviewId })).status,
+    ).toBe(409);
+
+    // The owner hears with the reason; the document stops.
+    const ownerMail = await waitForTestMail(
+      `owner-${unique}@example.invalid`,
+      `Second signer declined to sign ${name}`,
+      mailStart,
+    );
+    expect(ownerMail.text).toContain(reason);
+    expect(ownerMail.text).toContain(`/documents/${document.id}`);
+    const stopped = await ownerView();
+    expect(stopped.status).toBe("awaiting");
+    expect(
+      stopped.invitations.map((invitation: any) => [
+        invitation.signingStatus,
+        invitation.canSign,
+      ]),
+    ).toEqual([
+      ["signed", false],
+      ["declined", false],
+      ["waiting", false],
+    ]);
+    expect(stopped.invitations[1].declineReason).toBe(reason);
+    expect(
+      (await (await request("/documents", cookieA)).json()).find(
+        (item: any) => item.id === document.id,
+      ).signing,
+    ).toEqual({
+      signed: 1,
+      total: 3,
+      current: { name: "Second signer", expired: false, declined: true },
+    });
+    const declinedView = await (await request(`/sign/${tokens[1]}`)).json();
+    expect([declinedView.state, declinedView.signingStatus]).toEqual([
+      "declined",
+      "declined",
+    ]);
+    expect((await (await request(`/sign/${tokens[2]}`)).json()).canSign).toBe(
+      false,
+    );
+    // Revoking someone else does not get round the stop.
+    expect(
+      (
+        await request(
+          `/documents/${document.id}/invitations/${invitations[2].id}/revoke`,
+          cookieA,
+          "POST",
+          {},
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      await latestTestMail(emails[2], "Your turn to sign", mailStart),
+    ).toBeUndefined();
+
+    // Continue without them: the next turn opens the way a revocation does.
+    expect(
+      (
+        await request(
+          `/documents/${document.id}/invitations/${invitations[1].id}/continue`,
+          "",
+          "POST",
+          {},
+        )
+      ).status,
+    ).toBe(401);
+    const continued = await request(
+      `/documents/${document.id}/invitations/${invitations[1].id}/continue`,
+      cookieA,
+      "POST",
+      {},
+    );
+    expect(continued.status, await continued.clone().text()).toBe(200);
+    expect(
+      (
+        await request(
+          `/documents/${document.id}/invitations/${invitations[1].id}/continue`,
+          cookieA,
+          "POST",
+          {},
+        )
+      ).status,
+    ).toBe(409);
+    await waitForTestMail(emails[2], "Your turn to sign", mailStart);
+    await sign(2);
+    expect((await ownerView()).status).toBe("completed");
+    const events = (
+      await (await request(`/documents/${document.id}/history`, cookieA)).json()
+    ).map((event: any) => event.event);
+    expect(events).toContain("signature_declined");
+    expect(events).toContain("decline_email_sent");
+    expect(events).toContain("declined_signer_skipped");
+
+    // The record says who declined and why, in format v2.
+    await verifyApiRecipient(tokens[2], emails[2], "record");
+    let record: any;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      record = await (await request(`/sign/${tokens[2]}/record`)).json();
+      if (record.state === "ready") break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    expect(record.outcome).toBe("completed-with-declines");
+    expect(record.participants.map((person: any) => person.state)).toEqual([
+      "signed",
+      "declined",
+      "signed",
+    ]);
+    // Not everyone signed, so the completion email does not say so.
+    const finished = await waitForTestMail(
+      `owner-${unique}@example.invalid`,
+      `Signing has finished for ${name}`,
+      mailStart,
+    );
+    expect(finished.text).toContain(
+      "Not everyone signed: Second signer declined.",
+    );
+    expect(
+      await latestTestMail(emails[0], `Everyone has signed ${name}`, mailStart),
+    ).toBeUndefined();
+    await waitForTestMail(
+      emails[0],
+      `Signing has finished for ${name}`,
+      mailStart,
+    );
+    expect(
+      await latestTestMail(emails[1], `Signing has finished`, mailStart),
+    ).toBeUndefined();
+    const archive = await buildEvidenceArchive(document.id);
+    const chunks: Buffer[] = [];
+    for await (const chunk of archive.stream) chunks.push(Buffer.from(chunk));
+    const directory = await mkdtemp(join(tmpdir(), "papersign-decline-"));
+    try {
+      await writeFile(join(directory, "record.tar"), Buffer.concat(chunks));
+      execFileSync("tar", [
+        "-xf",
+        join(directory, "record.tar"),
+        "-C",
+        directory,
+      ]);
+      const manifest = JSON.parse(
+        await readFile(join(directory, "manifest.json"), "utf8"),
+      );
+      expect([manifest.format, manifest.outcome]).toEqual([
+        "papersign-evidence-v2",
+        "completed-with-declines",
+      ]);
+      const declineRecord = manifest.records.find(
+        (item: any) => item.kind === "decline",
+      );
+      expect(declineRecord.body).toMatchObject({
+        reason,
+        authentication: { email: emails[1] },
+      });
+      expect(await readFile(join(directory, "report.txt"), "utf8")).toMatch(
+        new RegExp(
+          `Declined to sign: Second signer <${emails[1]}> at \\S+Z\\. Reason: "${reason}"`,
+        ),
+      );
+      expect((await verifyEvidenceDirectory(directory)).outcome).toBe(
+        "completed-with-declines",
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
   it("serializes an owner revocation racing a signature without advancing the document twice", async () => {
     const form = new FormData();
