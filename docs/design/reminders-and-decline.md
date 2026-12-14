@@ -1,7 +1,8 @@
 # Reminders and declining to sign
 
-Design note, December 2026. Proposal only: nothing here is built yet. The
-three decisions at the end come first; the code follows them.
+Design note, December 2026. Christian Zachariasen accepted all three
+decisions at the end on 14 December 2026. The first part of decision 1 (the
+seven days start when a turn opens) is in #8; the rest is not built yet.
 
 ## How it works today
 
@@ -84,7 +85,9 @@ requests were revoked). Records with a decline use format
 `papersign-evidence-v2`, so a verifier from an older archive refuses them
 with a clear message instead of a mismatch. Existing records do not change.
 
-## Decisions needed
+## Decisions
+
+Accepted as written on 14 December 2026.
 
 1. Reminders as above: the seven days start when a turn opens, one reminder
    two days before expiry, the owner told when a link expires, and a renewed
