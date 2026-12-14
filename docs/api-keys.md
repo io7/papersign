@@ -129,11 +129,19 @@ in the PDF to place it against:
 - `page`: limit the search to one page (1-based).
 - `position`: `above`, `below`, `right` or `over` the anchor.
 - `width`, `height`, `dx`, `dy`: size and offset in PDF points (1/72 inch).
-  Defaults: signature 180 × 40, text 160 × 16 (or the anchor's height).
-- `fontSize` for text fields (default 10).
+  Defaults: signature 180 × 40; text 160 wide and at least 14 high, else
+  1.4 times its font size beside a label and 1.4 times the anchor's height
+  elsewhere.
+- `fontSize` for text fields. A text field to the `right` or `left` of a label
+  takes the label's size and sits on the label's baseline, so the signer's text
+  reads as if typed after the label; `dy` moves it from there. Elsewhere the
+  default is 10.
 
 `plan` writes `plan.json` and one PNG per page that has fields, with each box
-drawn and labelled, so placement can be checked before anything is created.
+drawn. Signature boxes are labelled. Text fields show sample text (today's date
+for a date field, otherwise the label) at the size and on the line where the
+signer's text will be stamped, so placement can be checked before anything is
+created.
 `create --out DIR` writes the same files.
 
 ## MCP server

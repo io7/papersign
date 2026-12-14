@@ -5,8 +5,12 @@ export function reportLines(plan) {
     const where = `page ${item.page}, ${item.position} “${item.matched}”`;
     const many = item.matches > 1 ? ` (${item.matches} matches)` : "";
     const box = `${item.box.width}×${item.box.height} pt at ${item.box.left},${item.box.top}`;
+    const text =
+      item.fontSize === undefined
+        ? ""
+        : `; ${item.fontSize} pt text${item.onLine ? " on the anchor's line" : ""}`;
     const warning = item.warning ? `; ${item.warning}` : "";
-    return `${item.what}: ${where}${many}; ${box}${warning}`;
+    return `${item.what}: ${where}${many}; ${box}${text}${warning}`;
   });
 }
 

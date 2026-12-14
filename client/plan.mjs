@@ -7,6 +7,7 @@ import {
   loadLayout,
   openPdf,
   placeBox,
+  textBaseline,
 } from "./anchors.mjs";
 
 const SIGNATURE = {
@@ -18,7 +19,23 @@ const TEXT = {
   width: 160,
   height: (anchor) => Math.max(14, (anchor.bottom - anchor.top) * 1.4),
   position: "right",
+  // Beside a label that reads left to right, the text takes the label's size
+  // and sits on the label's baseline, as if typed after it.
+  line(anchor, spec) {
+    const position = spec.position ?? TEXT.position;
+    if (!anchor.upright || (position !== "right" && position !== "left"))
+      return undefined;
+    const labelSize = Math.round((anchor.bottom - anchor.top) * 10) / 10;
+    const fontSize = spec.fontSize ?? Math.min(36, Math.max(6, labelSize));
+    const height = spec.height ?? Math.max(14, fontSize * 1.4);
+    return {
+      fontSize,
+      height,
+      baseline: textBaseline(height, fontSize).offset,
+    };
+  },
 };
+const DEFAULT_FONT_SIZE = 10;
 const MAX_SIGNERS = 10,
   MAX_TEXT_FIELDS = 10;
 
@@ -35,9 +52,20 @@ function place(layout, spec, defaults, what) {
     throw new Error(`${what} needs an anchor.`);
   const { match, count } = findAnchor(layout, spec);
   const page = layout[match.pageIndex];
-  const placed = placeBox(match, page, spec, defaults);
+  const line = defaults.line?.(match.box, spec);
+  const placed = line
+    ? placeBox(
+        match,
+        page,
+        { ...spec, height: line.height },
+        defaults,
+        line.baseline,
+      )
+    : placeBox(match, page, spec, defaults);
+  const fontSize = line?.fontSize ?? spec.fontSize ?? DEFAULT_FONT_SIZE;
   return {
     ...placed,
+    fontSize,
     report: {
       what,
       page: match.pageIndex + 1,
@@ -49,6 +77,8 @@ function place(layout, spec, defaults, what) {
       box: Object.fromEntries(
         Object.entries(placed.points).map(([k, v]) => [k, Math.round(v)]),
       ),
+      ...(defaults === TEXT ? { fontSize } : {}),
+      ...(line ? { onLine: true } : {}),
       ...(placed.moved ? { warning: "moved to stay inside the page" } : {}),
     },
   };
@@ -97,7 +127,7 @@ export async function planSpec(spec, pdfBytes) {
           id: randomUUID(),
           ...placed.field,
           label,
-          fontSize: text.fontSize ?? 10,
+          fontSize: placed.fontSize,
         };
       });
       return {
@@ -116,7 +146,7 @@ export async function planSpec(spec, pdfBytes) {
         kind: "text",
         ...placed.field,
         text: value,
-        fontSize: text.fontSize ?? 10,
+        fontSize: placed.fontSize,
       };
     });
     return {

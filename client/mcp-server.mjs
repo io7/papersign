@@ -80,7 +80,7 @@ const specSchema = {
           .max(10)
           .optional()
           .describe(
-            "Text the signer fills in; default 160 pt wide, right of the anchor.",
+            "Text the signer fills in; default 160 pt wide, right of the anchor. Right or left of a label, the text defaults to the label's size and sits on its baseline; otherwise 10 pt.",
           ),
       }),
     )

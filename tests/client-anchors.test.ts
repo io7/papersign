@@ -11,6 +11,9 @@ import {
 } from "../client/anchors.mjs";
 // @ts-expect-error The command-line client is plain JavaScript.
 import { planSpec } from "../client/plan.mjs";
+// @ts-expect-error The command-line client is plain JavaScript.
+import { sampleText } from "../client/preview.mjs";
+import { fitPdfText } from "../shared/pdf-text.js";
 
 type Crop = { x: number; y: number; width: number; height: number };
 const PAGES: Array<{ rotation: number; size: [number, number]; crop?: Crop }> =
@@ -186,9 +189,10 @@ describe("client anchor placement", () => {
     // Signature sits above the name: its bottom edge is above the name's top.
     const name = (330 + 11) / 800;
     expect(ada.field.y + ada.field.height).toBeLessThan(1 - name + 0.01);
+    // Beside an 11 pt label, the text takes the label's size.
     expect(ada.textFields[0]).toMatchObject({
       label: "Place and date",
-      fontSize: 10,
+      fontSize: 11,
     });
     expect(ada.textFields[0].x).toBeGreaterThan(70 / 600);
     expect(plan.ownerText[0]).toMatchObject({ kind: "text", text: "London" });
@@ -215,5 +219,102 @@ describe("client anchor placement", () => {
         bytes,
       ),
     ).rejects.toThrow(/appears twice/);
+  });
+
+  it("stamps text beside a label on the label's baseline, at the label's size", async () => {
+    const { bytes } = await fixture();
+    const field = (text: Record<string, unknown>) => ({
+      name: "Ada Example",
+      email: "ada@example.test",
+      signature: { anchor: "Ada Example, Chair", page: 1 },
+      text: [
+        {
+          label: "Dato",
+          anchor: "Place and date:",
+          near: "Ada Example, Chair",
+          page: 1,
+          ...text,
+        },
+      ],
+    });
+    const plan = await planSpec(
+      {
+        signers: [
+          field({}),
+          { ...field({ fontSize: 16 }), email: "b@example.test" },
+          { ...field({ dy: 2 }), email: "c@example.test" },
+          {
+            ...field({ position: "below" }),
+            email: "d@example.test",
+          },
+        ],
+      },
+      bytes,
+    );
+    // Where server/pdf-process.ts draws the baseline, in user space.
+    const stampedBaseline = (box: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      fontSize: number;
+    }) => {
+      const user = fieldToUser(box, PAGES[0]);
+      const layout = fitPdfText(
+        "14.12.2026",
+        box.fontSize,
+        user.right - user.left,
+        user.top - user.bottom,
+      );
+      return { y: user.top - layout.baseline, size: layout.fontSize };
+    };
+    const [label, bigger, moved, below] = plan.recipients.map(
+      (recipient: { textFields: Array<{ fontSize: number }> }) =>
+        recipient.textFields[0],
+    );
+    // The label "Place and date:" is drawn at 11 pt on the baseline y = 312.
+    expect(label.fontSize).toBe(11);
+    expect(stampedBaseline(label).y).toBeCloseTo(312, 1);
+    expect(stampedBaseline(label).size).toBeCloseTo(11, 5);
+    // A larger size grows the box and keeps the baseline.
+    expect(bigger.fontSize).toBe(16);
+    expect(stampedBaseline(bigger).y).toBeCloseTo(312, 1);
+    expect(stampedBaseline(bigger).size).toBeCloseTo(16, 5);
+    // dy moves the text down from the baseline.
+    expect(stampedBaseline(moved).y).toBeCloseTo(310, 1);
+    // Away from the label's line, the old default applies.
+    expect(below.fontSize).toBe(10);
+    expect(
+      plan.report.filter((r: { onLine?: boolean }) => r.onLine),
+    ).toHaveLength(3);
+  });
+
+  it("keeps the old default beside text that does not read left to right", async () => {
+    const { bytes } = await fixture();
+    for (const page of [2, 3, 4]) {
+      const plan = await planSpec(
+        {
+          signers: [
+            {
+              name: "Ada Example",
+              email: "ada@example.test",
+              signature: { anchor: "Ada Example, Chair", page },
+              text: [{ label: "Dato", anchor: "Signature:", page }],
+            },
+          ],
+        },
+        bytes,
+      );
+      expect(plan.recipients[0].textFields[0].fontSize, `page ${page}`).toBe(
+        10,
+      );
+    }
+  });
+
+  it("previews a date field with today's date and other fields with their label", () => {
+    const today = new Date(2026, 11, 4);
+    expect(sampleText("Dato", today)).toBe("04.12.2026");
+    expect(sampleText("Date:", today)).toBe("04.12.2026");
+    expect(sampleText("Place and date", today)).toBe("Place and date");
   });
 });
