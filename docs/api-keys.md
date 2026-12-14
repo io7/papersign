@@ -48,6 +48,7 @@ is present.
 | POST | `/api/documents/:id/invitations/:invitationId/email` | Send that previewed email |
 | POST | `/api/documents/:id/invitations/:invitationId/reissue` | New link for an unfinished signer |
 | POST | `/api/documents/:id/invitations/:invitationId/revoke` | Skip an unfinished signer |
+| POST | `/api/documents/:id/invitations/:invitationId/continue` | Continue without a signer who declined |
 | POST | `/api/documents/:id/cancel` | Cancel an unfinished signing request |
 | POST | `/api/documents/:id/deletion-request` | Move a document to recoverable trash |
 | GET | `/api/documents/:id/history` | Audit history |

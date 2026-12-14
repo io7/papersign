@@ -135,7 +135,9 @@ export async function processSigningReminders(): Promise<void> {
         eq(documents.status, "awaiting"),
         isNull(documents.deletedAt),
         ne(invitations.email, sql`lower(${user.email})`),
-        sql`not exists (select 1 from invitation earlier where earlier.document_id = ${invitations.documentId} and earlier.state = 'pending' and earlier.signing_order < ${invitations.signingOrder})`,
+        // No earlier request holds the queue: none pending, and no decline
+        // the owner has yet to continue without.
+        sql`not exists (select 1 from invitation earlier where earlier.document_id = ${invitations.documentId} and (earlier.state = 'pending' or (earlier.state = 'declined' and earlier.continued_without_at is null)) and earlier.signing_order < ${invitations.signingOrder})`,
         or(
           and(
             reminderWindow,

@@ -18,6 +18,7 @@ function signer(
   const states: Partial<Record<SigningStatus, string>> = {
     signed: "signed",
     revoked: "revoked",
+    declined: "declined",
   };
   const suffix = String(order).padStart(12, "0");
   return {
@@ -30,6 +31,9 @@ function signer(
     canSign: signingStatus === "ready",
     expiresAt: new Date(Date.now() + 6 * day).toISOString(),
     signedAt: signingStatus === "signed" ? "2026-10-28T09:12:00Z" : null,
+    declinedAt: signingStatus === "declined" ? "2026-10-29T14:05:00Z" : null,
+    declineReason: null,
+    continuedWithoutAt: null,
     field: {
       id: `bbbbbbbb-bbbb-4bbb-8bbb-${suffix}`,
       pageIndex: 0,
@@ -160,6 +164,42 @@ test("an expired link offers Renew, and a revoked signer keeps their place witho
   await expect(steps.nth(2).getByRole("button")).toHaveCount(0);
   await expect(steps.nth(3)).toContainText("Waiting for Jonas Ekberg");
   await capture(page, "expired-revoked-1440");
+});
+
+test("a decline stops signing, shows the reason and offers only Continue without or Cancel", async ({
+  page,
+}) => {
+  const declined = {
+    ...signer(2, "Jonas Ekberg", "declined"),
+    declineReason: "The rent figure on page 2 is wrong.",
+  };
+  const steps = await openPanel(page, [
+    signer(1, "Avery Lindqvist", "signed"),
+    declined,
+    signer(3, "Mira Solberg", "waiting"),
+  ]);
+  await expect(page.locator(".signing-progress")).toContainText(
+    "Jonas Ekberg declined to sign. Signing has stopped until you cancel the request or continue without them.",
+  );
+  await expect(steps.nth(1)).toContainText("Declined Oct 29, 2026");
+  await expect(steps.nth(1)).toContainText(
+    "“The rent figure on page 2 is wrong.”",
+  );
+  await expect(steps.nth(1).getByRole("button")).toHaveCount(1);
+  await expect(
+    steps
+      .nth(1)
+      .getByRole("button", { name: "Continue without Jonas Ekberg" }),
+  ).toBeVisible();
+  await expect(steps.nth(2)).toContainText("Stopped · Jonas Ekberg declined");
+  // Revoking others would get round the owner's choice, so it is not offered.
+  await expect(
+    page.getByRole("button", { name: /^Revoke signing link/ }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Cancel signing request", exact: true }),
+  ).toBeVisible();
+  await capture(page, "declined-1440");
 });
 
 test("the sender's own turn offers Sign now instead of a link to copy or email", async ({

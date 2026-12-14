@@ -37,6 +37,26 @@ can get its own reminder later. The owner gets none of them about their own
 link. Links that had already expired when this was installed get no late
 notice.
 
+## Declining
+
+The signer whose turn it is can decline instead of signing ("I won't sign
+this" under the signing form). Like signing, it needs the mailbox check and a
+review of the current PDF. The reason is optional, at most 500 characters.
+
+- The decline is kept as evidence with the reason (`signature_declined`), and
+  the signer sees that they declined. It cannot be undone.
+- The owner gets an email with the reason and a button to the document
+  (`decline_email_sent` or `decline_email_failed`).
+- Signing stops. Later signers keep waiting and get no reminders, and the
+  owner cannot revoke other requests in the meantime. The owner chooses:
+  **Cancel signing request**, or **Continue without** that signer
+  (`declined_signer_skipped`). Continuing opens the next turn as a revocation
+  does. When nobody is left, the document completes, unless nobody signed it:
+  then the owner cancels it.
+
+The API is `POST /api/sign/:token/decline` (`reviewId`, `revision`, `reason`)
+and `POST /api/documents/:id/invitations/:invitationId/continue`.
+
 ## Signatures and downloads
 
 - Newly uploaded PNGs automatically lose white and near-white backgrounds, with
@@ -88,3 +108,9 @@ with that release.
 `invitation.expiry_notice_sent_for`: the expiry each email was sent for. It
 marks links that had already expired as noticed. Earlier releases ignore both
 columns.
+
+`drizzle/0014_declining.sql` adds `invitation.declined_at`,
+`invitation.decline_reason` and `invitation.continued_without_at`, and allows
+`decline` evidence records. An earlier release does not know the `declined`
+state: go back to one only before anyone has declined, or restore the database
+from before this migration.

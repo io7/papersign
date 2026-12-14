@@ -17,12 +17,23 @@ type Recipient = {
   url: string;
 };
 
-/** The email that tells one person the document is complete. */
+/**
+ * The email that tells one person the document is complete. When someone
+ * declined, it says that not everyone signed, and who declined.
+ */
 export function completionMail(
   recipient: Recipient,
   documentName: string,
   ownerName: string,
+  declinedNames: string[] = [],
 ) {
+  if (declinedNames.length)
+    return finishedWithoutEveryoneMail(
+      recipient,
+      documentName,
+      ownerName,
+      declinedNames,
+    );
   const subject = `Everyone has signed ${documentName}`;
   if (recipient.kind === "owner") {
     const text = `Hello ${recipient.name},\n\nEveryone has signed “${documentName}”. The final PDF and the signing record are ready.\n\nOpen the document:\n${recipient.url}\n\nPaperSign`;
@@ -45,6 +56,41 @@ export function completionMail(
     html: emailHtml(text, {
       heading: "The document is complete",
       preview: `Everyone has signed ${documentName}.`,
+      action: { label: "Get the final PDF", url: recipient.url },
+    }),
+  };
+}
+
+function finishedWithoutEveryoneMail(
+  recipient: Recipient,
+  documentName: string,
+  ownerName: string,
+  declinedNames: string[],
+) {
+  const subject = `Signing has finished for ${documentName}`;
+  const verb = declinedNames.length === 1 ? "declined" : "each declined";
+  const notEveryone = `Not everyone signed: ${declinedNames.join(", ")} ${verb}. Only the people listed as signed in the signing record signed it.`;
+  if (recipient.kind === "owner") {
+    const text = `Hello ${recipient.name},\n\nSigning has finished for “${documentName}”. ${notEveryone} The final PDF and the signing record are ready.\n\nOpen the document:\n${recipient.url}\n\nPaperSign`;
+    return {
+      to: recipient.to,
+      subject,
+      text,
+      html: emailHtml(text, {
+        heading: "Signing has finished",
+        preview: `${documentName} is finished. Not everyone signed.`,
+        action: { label: "Open document", url: recipient.url },
+      }),
+    };
+  }
+  const text = `Hello ${recipient.name},\n\nSigning has finished for “${documentName}” from ${ownerName}. ${notEveryone} You can download the final PDF and your signing record from your signing page:\n${recipient.url}\n\nPaperSign checks that it is you before it opens the record.\n\nPaperSign`;
+  return {
+    to: recipient.to,
+    subject,
+    text,
+    html: emailHtml(text, {
+      heading: "Signing has finished",
+      preview: `${documentName} is finished. Not everyone signed.`,
       action: { label: "Get the final PDF", url: recipient.url },
     }),
   };
@@ -79,17 +125,17 @@ export async function emailCompletion(documentId: string): Promise<void> {
     )
     .limit(1);
   if (earlier.length) return;
-  const signers = await db
+  const requests = await db
     .select()
     .from(invitations)
-    .where(
-      and(
-        eq(invitations.documentId, documentId),
-        eq(invitations.state, "signed"),
-      ),
-    )
+    .where(eq(invitations.documentId, documentId))
     .orderBy(asc(invitations.signingOrder));
+  const signers = requests.filter((request) => request.state === "signed");
   if (!signers.length) return;
+  // People who declined get no completion email; the others hear who declined.
+  const declinedNames = requests
+    .filter((request) => request.state === "declined")
+    .map((request) => request.name);
   const owner = await db.query.user.findFirst({
     where: eq(user.id, document.userId),
   });
@@ -121,7 +167,7 @@ export async function emailCompletion(documentId: string): Promise<void> {
     let event = "completion_email_sent";
     try {
       await sendSecurityMail({
-        ...completionMail(recipient, document.name, ownerName),
+        ...completionMail(recipient, document.name, ownerName, declinedNames),
         label: "Completion email",
       });
     } catch {

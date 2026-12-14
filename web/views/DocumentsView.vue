@@ -52,9 +52,10 @@ const STATUS_LABELS: Record<string, string> = {
 const statusLabel = (status: string) => STATUS_LABELS[status] ?? "Draft";
 function turnText(signing: SigningSummary) {
   if (!signing.current) return "";
-  return signing.current.expired
-    ? `${signing.current.name}’s link has expired`
-    : `Waiting for ${signing.current.name}`;
+  if (signing.current.declined) return `${signing.current.name} declined`;
+  if (signing.current.expired)
+    return `${signing.current.name}’s link has expired`;
+  return `Waiting for ${signing.current.name}`;
 }
 onMounted(async () => {
   try {

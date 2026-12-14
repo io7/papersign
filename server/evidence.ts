@@ -20,6 +20,10 @@ import type {
   EvidenceStoredFile,
 } from "../shared/evidence.js";
 import type { FrozenPlacement } from "../shared/types.js";
+import {
+  EVIDENCE_FORMAT,
+  EVIDENCE_FORMAT_WITH_DECLINES,
+} from "../shared/evidence.js";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Reader = Pick<typeof db, "select" | "query">;
@@ -249,6 +253,66 @@ export async function recordAcceptance(
       fields: input.fields,
     },
     files: retainedSignatures,
+  });
+  return { id: record.id, hash: record.hash };
+}
+
+/**
+ * Keeps a decline as evidence in the same way as an acceptance: who declined,
+ * how they proved their mailbox, which revision and PDF they were shown, and
+ * their reason in their own words (or null).
+ */
+export async function recordDecline(
+  tx: Transaction,
+  input: {
+    documentId: string;
+    actor: string;
+    revision: number;
+    reviewId: string;
+    authentication: {
+      method: string;
+      email: string;
+      verifiedAt?: string;
+      checkedAt?: string;
+      [key: string]: unknown;
+    };
+    reason: string | null;
+  },
+) {
+  const [review] = await tx
+    .select()
+    .from(evidenceRecords)
+    .where(
+      and(
+        eq(evidenceRecords.id, input.reviewId),
+        eq(evidenceRecords.documentId, input.documentId),
+        eq(evidenceRecords.actor, input.actor),
+        eq(evidenceRecords.revision, input.revision),
+        eq(evidenceRecords.kind, "review"),
+      ),
+    )
+    .limit(1);
+  if (!review)
+    throw Object.assign(
+      new Error("Open and review this version of the PDF before declining."),
+      { statusCode: 409, publicError: true },
+    );
+  const { hash, ...content } = portableEvidenceRecord(review);
+  if (hashEvidenceRecord(content) !== hash || !review.files[0])
+    throw integrityError();
+  await verifiedEvidenceFile(review.files[0].fileKey, review.files[0].sha256);
+  const record = await appendEvidence(tx, {
+    documentId: input.documentId,
+    actor: input.actor,
+    revision: input.revision,
+    kind: "decline",
+    body: {
+      reviewId: review.id,
+      reviewedPdfSha256: review.files[0].sha256,
+      authentication: input.authentication,
+      reason: input.reason,
+    },
+    files: [],
   });
   return { id: record.id, hash: record.hash };
 }
@@ -515,8 +579,18 @@ export async function completedEvidence(
     finalPdf.fileKey !== final.fileKey
   )
     throw integrityError();
+  const declined = participants.some(
+    (participant) => participant.state === "declined",
+  );
+  let outcome: EvidenceManifest["outcome"] = "all-signed";
+  if (document.status === "cancelled") outcome = "cancelled";
+  else if (!participants.length) outcome = "owner-signed";
+  else if (declined) outcome = "completed-with-declines";
+  else if (participants.some((participant) => participant.state === "revoked"))
+    outcome = "completed-with-revocations";
   const manifest: EvidenceManifest = {
-    format: "papersign-evidence-v1",
+    // Only records with a decline use v2; every other record stays v1.
+    format: declined ? EVIDENCE_FORMAT_WITH_DECLINES : EVIDENCE_FORMAT,
     document: {
       id: document.id,
       name: document.name,
@@ -527,14 +601,7 @@ export async function completedEvidence(
     },
     originalPdf,
     finalPdf: publicFile(finalPdf),
-    outcome:
-      document.status === "cancelled"
-        ? "cancelled"
-        : !participants.length
-          ? "owner-signed"
-          : participants.some((participant) => participant.state === "revoked")
-            ? "completed-with-revocations"
-            : "all-signed",
+    outcome,
     participants: participants.map((participant) => ({
       id: participant.id,
       name: participant.name,

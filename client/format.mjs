@@ -10,10 +10,19 @@ export function reportLines(plan) {
   });
 }
 
+const minute = (iso) => iso.slice(0, 16).replace("T", " ");
+
 export function signerLine(invitation) {
-  const when = invitation.signedAt
-    ? `signed ${invitation.signedAt.slice(0, 16).replace("T", " ")}`
-    : `expires ${invitation.expiresAt.slice(0, 10)}`;
+  let when = `expires ${invitation.expiresAt.slice(0, 10)}`;
+  if (invitation.signedAt) when = `signed ${minute(invitation.signedAt)}`;
+  if (invitation.declinedAt) {
+    when = `declined ${minute(invitation.declinedAt)}`;
+    if (invitation.declineReason)
+      when += `, reason “${invitation.declineReason}”`;
+    when += invitation.continuedWithoutAt
+      ? ", skipped"
+      : "; signing has stopped until the owner cancels or continues without them in PaperSign";
+  }
   return `${invitation.signingOrder}. ${invitation.name} <${invitation.email}>: ${invitation.signingStatus}, ${when}`;
 }
 

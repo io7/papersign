@@ -118,9 +118,72 @@ function fixture() {
   };
   return { manifest, bytes };
 }
-async function directory() {
-  const dir = await mkdtemp(join(scratch, "package-"));
+/**
+ * The fixture with a second signer who reviewed the PDF and declined, and an
+ * owner who then continued without them.
+ */
+function declineFixture() {
   const data = fixture();
+  const { manifest } = data;
+  const declinedId = randomUUID();
+  const reviewBytes = Buffer.from("%PDF-reviewed-by-second-signer");
+  data.bytes["reviews/signer-2.pdf"] = reviewBytes;
+  const reviewFile = {
+    name: "reviews/signer-2.pdf",
+    sha256: evidenceHash(reviewBytes),
+    size: reviewBytes.length,
+  };
+  manifest.files.push(reviewFile);
+  const base = {
+    documentId: manifest.document.id,
+    actor: declinedId,
+    revision: 2,
+    createdAt: "2026-10-22T11:00:00.000Z",
+    previousHash: null,
+    hash: "",
+  };
+  const review: EvidenceRecord = {
+    ...base,
+    id: randomUUID(),
+    sequence: 3,
+    kind: "review",
+    body: { pdfSha256: reviewFile.sha256 },
+    files: [reviewFile],
+  };
+  const decline: EvidenceRecord = {
+    ...base,
+    id: randomUUID(),
+    sequence: 4,
+    kind: "decline",
+    body: {
+      reviewId: review.id,
+      reviewedPdfSha256: reviewFile.sha256,
+      authentication: {
+        method: "email-one-time-code",
+        email: "declined@example.invalid",
+        verifiedAt: "2026-10-22T10:59:00.000Z",
+      },
+      reason: "The rent figure on page 2 is wrong.",
+    },
+    files: [],
+  };
+  const finalization = manifest.records.pop()!;
+  finalization.sequence = 5;
+  manifest.records.push(review, decline, finalization);
+  manifest.participants.push({
+    id: declinedId,
+    name: "Jordan Lee",
+    email: "declined@example.invalid",
+    order: 2,
+    state: "declined",
+  });
+  manifest.format = "papersign-evidence-v2";
+  manifest.outcome = "completed-with-declines";
+  rehash(manifest);
+  return data;
+}
+async function directory(data = fixture()) {
+  const dir = await mkdtemp(join(scratch, "package-"));
   for (const [name, bytes] of Object.entries(data.bytes)) {
     await mkdir(dirname(join(dir, name)), { recursive: true });
     await writeFile(join(dir, name), bytes);
@@ -268,6 +331,67 @@ describe("portable signing evidence", () => {
     expect(() => verifyEvidenceManifest(manifest)).toThrow("signing outcome");
     manifest.outcome = "completed-with-revocations";
     expect(() => verifyEvidenceManifest(manifest)).not.toThrow();
+  });
+  it("keeps a decline as evidence, bound to the reviewed PDF, in format v2", async () => {
+    const { dir, manifest } = await directory(declineFixture());
+    expect(() => verifyEvidenceManifest(manifest)).not.toThrow();
+    const result = await verifyEvidenceDirectory(dir);
+    expect(result.outcome).toBe("completed-with-declines");
+    // The bundled offline verifier reads v2 too.
+    await execute(process.execPath, [join(dir, "verify.mjs"), dir], {
+      env: { ...process.env, NODE_OPTIONS: "" },
+    });
+  });
+  it("rejects a decline in v1, and v2 without a decline", () => {
+    const old = declineFixture().manifest;
+    old.format = "papersign-evidence-v1";
+    expect(() => verifyEvidenceManifest(old)).toThrow(
+      "format does not match its declines",
+    );
+    const none = fixture().manifest;
+    none.format = "papersign-evidence-v2";
+    expect(() => verifyEvidenceManifest(none)).toThrow(
+      "format does not match its declines",
+    );
+  });
+  it("does not describe a declined signer as signed or revoked", () => {
+    for (const outcome of [
+      "all-signed",
+      "completed-with-revocations",
+    ] as const) {
+      const manifest = declineFixture().manifest;
+      manifest.outcome = outcome;
+      expect(() => verifyEvidenceManifest(manifest)).toThrow("signing outcome");
+    }
+    const cancelled = declineFixture().manifest;
+    cancelled.document.status = "cancelled";
+    cancelled.outcome = "cancelled";
+    expect(() => verifyEvidenceManifest(cancelled)).not.toThrow();
+  });
+  it("rejects a decline from the wrong mailbox, without a review, or twice", () => {
+    const mailbox = declineFixture().manifest;
+    (mailbox.records[3].body.authentication as { email: string }).email =
+      "someone-else@example.invalid";
+    rehash(mailbox);
+    expect(() => verifyEvidenceManifest(mailbox)).toThrow(
+      "Decline authentication does not match a document participant",
+    );
+    const unbound = declineFixture().manifest;
+    unbound.records[3].body.reviewedPdfSha256 = "0".repeat(64);
+    rehash(unbound);
+    expect(() => verifyEvidenceManifest(unbound)).toThrow(
+      "Decline is not bound to its signer's reviewed PDF",
+    );
+    const missing = declineFixture().manifest;
+    missing.records.splice(3, 1);
+    missing.records.forEach((record, index) => (record.sequence = index + 1));
+    rehash(missing);
+    expect(() => verifyEvidenceManifest(missing)).toThrow(
+      "Participant completion does not match",
+    );
+    const accepted = declineFixture().manifest;
+    accepted.participants[1].state = "signed";
+    expect(() => verifyEvidenceManifest(accepted)).toThrow();
   });
   it("rejects an acceptance-free package and path traversal", () => {
     const manifest = fixture().manifest;

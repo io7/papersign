@@ -96,6 +96,33 @@ export function evidenceReport(
       "",
     );
   }
+  for (const record of manifest.records.filter(
+    (record) => record.kind === "decline",
+  )) {
+    const person = manifest.participants.find(
+      (participant) => participant.id === record.actor,
+    );
+    const auth = record.body.authentication as {
+      method: string;
+      email: string;
+      verifiedAt?: string;
+      checkedAt?: string;
+      factor?: string;
+    };
+    const reason =
+      typeof record.body.reason === "string" && record.body.reason
+        ? `Reason: "${record.body.reason}"`
+        : "No reason given.";
+    lines.push(
+      `Declined to sign: ${person?.name} <${person?.email}> at ${record.createdAt}. ${reason}`,
+      `Authentication: ${auth.method}`,
+      authenticationLine(auth),
+      `Reviewed revision: ${record.revision}`,
+      `Reviewed PDF SHA-256: ${record.body.reviewedPdfSha256}`,
+      `Decline fingerprint: ${record.hash}`,
+      "",
+    );
+  }
   for (const person of manifest.participants.filter(
     (person) => person.state === "revoked",
   ))

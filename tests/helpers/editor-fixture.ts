@@ -140,6 +140,9 @@ export async function editorFixture(
         canSign: index === 0,
         expiresAt: new Date(Date.now() + 7 * 86400000).toISOString(),
         signedAt: null,
+        declinedAt: null,
+        declineReason: null,
+        continuedWithoutAt: null,
         url: `http://127.0.0.1:5176/sign/fixture-created-${index + 1}`,
       }));
       document = {

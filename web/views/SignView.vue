@@ -508,6 +508,44 @@ function downloadReceipt() {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+function participantLabel(state: string) {
+  if (state === "signed") return "Signed";
+  if (state === "declined") return "Declined";
+  return "Revoked";
+}
+// Declining: a quiet link under the signing form opens this dialog.
+const declineDialog = ref<HTMLDialogElement>(),
+  declineReason = ref(""),
+  declineError = ref("");
+function openDecline() {
+  declineError.value = "";
+  declineDialog.value?.showModal();
+}
+function closeDecline() {
+  declineDialog.value?.close();
+}
+async function decline() {
+  if (!details.value?.canSign || !reviewId.value || busy.value) return;
+  busy.value = true;
+  declineError.value = "";
+  try {
+    await api(`/sign/${token}/decline`, {
+      method: "POST",
+      body: json({
+        reviewId: reviewId.value,
+        revision: details.value.revision,
+        reason: declineReason.value.trim() || undefined,
+      }),
+    });
+    closeDecline();
+    await load();
+  } catch (e) {
+    declineError.value = errorMessage(e);
+    await load(false).catch(() => {});
+  } finally {
+    busy.value = false;
+  }
+}
 async function sign() {
   if (
     !details.value?.canSign ||
@@ -696,6 +734,13 @@ async function sign() {
               agreement.
             </p>
             <p
+              v-else-if="completedRecord.outcome === 'completed-with-declines'"
+              class="notice"
+            >
+              Signing finished without everyone. Only the people listed as
+              signed below signed this document.
+            </p>
+            <p
               v-else-if="
                 completedRecord.outcome === 'completed-with-revocations'
               "
@@ -716,9 +761,7 @@ async function sign() {
                 :key="participant.order"
               >
                 <span>{{ participant.name }}</span
-                ><span>{{
-                  participant.state === "signed" ? "Signed" : "Revoked"
-                }}</span>
+                ><span>{{ participantLabel(participant.state) }}</span>
               </li>
             </ul>
             <div class="record-downloads">
@@ -827,6 +870,14 @@ async function sign() {
         <RouterLink v-else class="text-button signed-exit" to="/register"
           >Create an account for next time<ArrowRight :size="16"
         /></RouterLink>
+      </div>
+      <div v-else-if="details.state === 'declined'" class="sign-complete">
+        <h1>You declined to sign</h1>
+        <p>{{ details.documentName }}</p>
+        <p>
+          {{ details.senderName }} has been told. Contact them if you change
+          your mind.
+        </p>
       </div>
       <div
         v-else-if="details.signingStatus === 'waiting'"
@@ -1279,14 +1330,92 @@ async function sign() {
               <p class="hint">
                 Your signature and acceptance time will be recorded.
               </p>
+              <button
+                type="button"
+                class="text-button decline-link"
+                :disabled="busy || !pdfReady"
+                @click="openDecline"
+              >
+                I won't sign this
+              </button>
             </form>
           </section>
+          <dialog
+            ref="declineDialog"
+            class="decline-dialog panel"
+            aria-labelledby="decline-heading"
+          >
+            <h2 id="decline-heading">Decline to sign?</h2>
+            <p class="muted">
+              {{ details.senderName }} will be told you declined. You cannot
+              undo this.
+            </p>
+            <form @submit.prevent="decline">
+              <label for="decline-reason">Reason (optional)</label>
+              <textarea
+                id="decline-reason"
+                v-model="declineReason"
+                maxlength="500"
+                rows="3"
+              ></textarea>
+              <p class="hint">
+                {{ details.senderName }} sees your reason. It is also kept in
+                the signing record.
+              </p>
+              <p v-if="declineError" class="notice error" role="alert">
+                {{ declineError }}
+              </p>
+              <div class="form-actions">
+                <button
+                  type="button"
+                  class="button secondary"
+                  @click="closeDecline"
+                >
+                  Go back</button
+                ><button class="button primary" :disabled="busy">
+                  {{ busy ? "Declining…" : "Decline to sign" }}
+                </button>
+              </div>
+            </form>
+          </dialog>
         </div></template
       ></template
     >
   </div>
 </template>
 <style scoped>
+.decline-link {
+  display: flex;
+  margin: 14px auto 0;
+  color: var(--muted);
+  font-weight: 500;
+}
+dialog.decline-dialog {
+  width: 460px;
+  max-width: calc(100vw - 28px);
+  color: var(--ink);
+}
+.decline-dialog::backdrop {
+  background: #15372c73;
+}
+.decline-dialog > .muted {
+  margin-top: 8px;
+}
+.decline-dialog form {
+  margin-top: 20px;
+}
+.decline-dialog textarea {
+  width: 100%;
+  margin-top: 6px;
+  resize: vertical;
+}
+.decline-dialog .form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 18px;
+}
 .sign-verification {
   max-width: 500px;
   margin: 64px auto 0;

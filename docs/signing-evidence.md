@@ -24,6 +24,22 @@ Cancellation and completion with revoked recipients remain distinguishable from
 everybody signing. The archive is streamed with standard POSIX ustar records;
 there is no archive dependency, compression service or Python runtime.
 
+## Declines
+
+A signer who declines is kept in the record like one who signs. The `decline`
+record is bound to the PDF that signer reviewed and holds their mailbox proof,
+the time and their reason in their own words (or `null`). The participant's
+state is `declined`. A record that finishes after the owner continued without
+them has the outcome `completed-with-declines`; a cancelled one stays
+`cancelled`. `report.txt` lists each decline as
+`Declined to sign: Name <email> at <time>. Reason: "…"`.
+
+Only records that contain a decline use the format `papersign-evidence-v2`.
+All other records stay `papersign-evidence-v1`, byte for byte as before. A
+`verify.mjs` from before declines rejects a v2 record as an unsupported
+format, so it never reports a decline as a revocation. The current verifier
+checks both formats.
+
 ## Independent receipts
 
 Extract the archive and run Node.js 24 or newer:

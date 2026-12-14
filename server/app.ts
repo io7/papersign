@@ -12,6 +12,7 @@ import { z } from "zod";
 import { sendSecurityMail } from "./mail.js";
 import { reportError } from "./alerts.js";
 import { emailHtml } from "./email-design.js";
+import { emailOwnerAboutDeclineLater } from "./decline-mail.js";
 import { auth } from "./auth.js";
 import { config, emailEnabled } from "./config.js";
 import { db } from "./db.js";
@@ -52,6 +53,7 @@ import {
   registerApiKeyRoutes,
 } from "./api-keys.js";
 import type {
+  SigningStatus,
   Placement,
   FrozenPlacement,
   PageInfo,
@@ -85,6 +87,7 @@ import {
 import {
   retainReview,
   recordAcceptance,
+  recordDecline,
   verifiedEvidenceFile,
   ensureCanonicalExport,
 } from "./evidence.js";
@@ -308,23 +311,30 @@ async function documentInvitations(documentId: string, reader: Reader = db) {
     .where(eq(invitations.documentId, documentId))
     .orderBy(invitations.signingOrder);
 }
+/**
+ * A request later signers wait for: one still to be signed, or one that was
+ * declined and the owner has not yet continued without.
+ */
+function holdsQueue(invitation: InvitationRow) {
+  return invitation.state === "pending" || blockingDecline(invitation);
+}
+/** A decline that stops the document until the owner cancels or continues. */
+function blockingDecline(invitation: InvitationRow) {
+  return invitation.state === "declined" && !invitation.continuedWithoutAt;
+}
 function signingProgress(
   invitation: InvitationRow,
   recipients: InvitationRow[],
 ) {
   const waitingForSigners = recipients.filter(
-    (r) => r.signingOrder < invitation.signingOrder && r.state === "pending",
+    (r) => r.signingOrder < invitation.signingOrder && holdsQueue(r),
   ).length;
-  const signingStatus =
-    invitation.state === "signed"
-      ? "signed"
-      : invitation.state === "revoked"
-        ? "revoked"
-        : invitation.expiresAt <= new Date()
-          ? "expired"
-          : waitingForSigners
-            ? "waiting"
-            : "ready";
+  let signingStatus: SigningStatus = "ready";
+  if (invitation.state === "signed") signingStatus = "signed";
+  else if (invitation.state === "revoked") signingStatus = "revoked";
+  else if (invitation.state === "declined") signingStatus = "declined";
+  else if (invitation.expiresAt <= new Date()) signingStatus = "expired";
+  else if (waitingForSigners) signingStatus = "waiting";
   return {
     signingOrder: invitation.signingOrder,
     signingStatus,
@@ -345,6 +355,9 @@ function publicInvitation(
     state: invitation.state,
     expiresAt: invitation.expiresAt,
     signedAt: invitation.signedAt,
+    declinedAt: invitation.declinedAt,
+    declineReason: invitation.declineReason,
+    continuedWithoutAt: invitation.continuedWithoutAt,
     url: `${config.APP_URL}/sign/${unseal(invitation.sealedToken)}`,
     ...signingProgress(invitation, recipients),
   };
@@ -365,7 +378,10 @@ async function recipient(
     !invitation ||
     invitation.state === "revoked" ||
     (invitation.expiresAt <= new Date() &&
-      !(allowSignedExpired && invitation.state === "signed"))
+      !(
+        allowSignedExpired &&
+        (invitation.state === "signed" || invitation.state === "declined")
+      ))
   )
     fail(
       404,
@@ -518,6 +534,42 @@ async function startTurns(
     started.push(extended);
   }
   return started;
+}
+/**
+ * After a request was signed, revoked or left out, moves the document to its
+ * next revision. When no request holds the queue any more, the document is
+ * completed, and if anyone signed, its final PDF and record are queued.
+ */
+async function finishOrContinue(
+  tx: Transaction,
+  document: typeof documents.$inferSelect,
+  recipients: InvitationRow[],
+) {
+  const finished = !recipients.some(holdsQueue);
+  await tx
+    .update(documents)
+    .set({
+      status: finished ? "completed" : "awaiting",
+      updatedAt: new Date(),
+      revision: sql`${documents.revision} + 1`,
+    })
+    .where(eq(documents.id, document.id));
+  if (!finished) return;
+  const acceptance = await tx.query.evidenceRecords.findFirst({
+    where: and(
+      eq(evidenceRecords.documentId, document.id),
+      eq(evidenceRecords.kind, "acceptance"),
+    ),
+  });
+  if (acceptance)
+    await ensureCanonicalExport(tx, {
+      documentId: document.id,
+      revision: document.revision + 1,
+      originalKey: document.previewKey!,
+      layers: recipients
+        .filter((r) => r.state === "signed")
+        .flatMap(signedLayers),
+    });
 }
 /**
  * Emails each signer whose turn opened because an earlier request was signed or revoked.
@@ -983,6 +1035,7 @@ export async function buildApp() {
           state: invitations.state,
           signingOrder: invitations.signingOrder,
           expiresAt: invitations.expiresAt,
+          continuedWithoutAt: invitations.continuedWithoutAt,
         })
         .from(invitations)
         .where(inArray(invitations.documentId, waiting));
@@ -1455,6 +1508,13 @@ export async function buildApp() {
         );
         const currentDocument = await ownerDoc(id, u.id, tx);
         const before = await documentInvitations(id, tx);
+        // After a decline the owner has two choices: cancel the document, or
+        // continue without that signer. Revoking others would get round them.
+        if (before.some(blockingDecline))
+          fail(
+            409,
+            "A signer declined. Cancel the document or continue without them first.",
+          );
         const [revoked] = await tx
           .update(invitations)
           .set({ state: "revoked" })
@@ -1472,16 +1532,7 @@ export async function buildApp() {
           .from(invitations)
           .where(eq(invitations.documentId, id));
         due = await startTurns(tx, id, u.id, newTurns(before, remaining));
-        await tx
-          .update(documents)
-          .set({
-            status: remaining.some((r) => r.state === "pending")
-              ? "awaiting"
-              : "completed",
-            updatedAt: new Date(),
-            revision: sql`${documents.revision} + 1`,
-          })
-          .where(eq(documents.id, id));
+        await finishOrContinue(tx, currentDocument, remaining);
         await tx.insert(audit).values({
           id: randomUUID(),
           documentId: id,
@@ -1489,23 +1540,61 @@ export async function buildApp() {
           event: "invitation_revoked",
           details: { invitationId, signingOrder: revoked.signingOrder },
         });
-        if (!remaining.some((r) => r.state === "pending")) {
-          const acceptance = await tx.query.evidenceRecords.findFirst({
-            where: and(
-              eq(evidenceRecords.documentId, id),
-              eq(evidenceRecords.kind, "acceptance"),
+      });
+      emailNewTurnsLater(id, due, u.id, req.log);
+      return { ok: true };
+    },
+  );
+  app.post(
+    "/api/documents/:id/invitations/:invitationId/continue",
+    async (req) => {
+      const u = await actor(req),
+        id = getId(req),
+        invitationId = getId(req, "invitationId");
+      let due: InvitationRow[] = [];
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select id from document where id = ${id} and user_id = ${u.id} for update`,
+        );
+        const currentDocument = await ownerDoc(id, u.id, tx);
+        if (currentDocument.status !== "awaiting")
+          fail(409, "This document is no longer waiting for signatures.");
+        const before = await documentInvitations(id, tx);
+        const [skipped] = await tx
+          .update(invitations)
+          .set({ continuedWithoutAt: new Date() })
+          .where(
+            and(
+              eq(invitations.id, invitationId),
+              eq(invitations.documentId, id),
+              eq(invitations.state, "declined"),
+              isNull(invitations.continuedWithoutAt),
             ),
-          });
-          if (acceptance)
-            await ensureCanonicalExport(tx, {
-              documentId: id,
-              revision: currentDocument.revision + 1,
-              originalKey: currentDocument.previewKey!,
-              layers: remaining
-                .filter((r) => r.state === "signed")
-                .flatMap(signedLayers),
-            });
-        }
+          )
+          .returning();
+        if (!skipped)
+          fail(409, "Only a signer who declined can be left out this way.");
+        const remaining = await documentInvitations(id, tx);
+        const signedByAnyone = await tx.query.evidenceRecords.findFirst({
+          where: and(
+            eq(evidenceRecords.documentId, id),
+            eq(evidenceRecords.kind, "acceptance"),
+          ),
+        });
+        if (!remaining.some(holdsQueue) && !signedByAnyone)
+          fail(
+            409,
+            "Nobody else is left to sign. Cancel the document instead.",
+          );
+        due = await startTurns(tx, id, u.id, newTurns(before, remaining));
+        await finishOrContinue(tx, currentDocument, remaining);
+        await tx.insert(audit).values({
+          id: randomUUID(),
+          documentId: id,
+          actor: u.id,
+          event: "declined_signer_skipped",
+          details: { invitationId, signingOrder: skipped.signingOrder },
+        });
       });
       emailNewTurnsLater(id, due, u.id, req.log);
       return { ok: true };
@@ -1585,9 +1674,15 @@ export async function buildApp() {
     const { invitation: r, document: d } = snapshot;
     const session = await signedInAsInvited(req, r);
     const owner = session?.user.id ?? (await authenticatorOwner(req, r, d));
+    const sender = await db.query.user.findFirst({
+      columns: { name: true },
+      where: eq(user.id, d.userId),
+    });
     return {
       name: r.name,
+      senderName: sender?.name ?? "The sender",
       documentName: d.name,
+      declinedAt: r.declinedAt,
       pages: d.pages,
       field: signatureField(r.field),
       textFields: r.field.textFields ?? [],
@@ -1986,29 +2081,14 @@ export async function buildApp() {
             )
             .returning();
           if (!signed) fail(409, "This signing link is no longer available.");
-          const remaining = await tx
-            .select()
-            .from(invitations)
-            .where(
-              and(
-                eq(invitations.documentId, document.id),
-                eq(invitations.state, "pending"),
-              ),
-            );
+          const remaining = await documentInvitations(document.id, tx);
           due = await startTurns(
             tx,
             document.id,
             r.id,
             newTurns(before, remaining),
           );
-          await tx
-            .update(documents)
-            .set({
-              status: remaining.length ? "awaiting" : "completed",
-              revision: sql`${documents.revision} + 1`,
-              updatedAt: new Date(),
-            })
-            .where(eq(documents.id, document.id));
+          await finishOrContinue(tx, currentDocument, remaining);
           await tx.insert(audit).values({
             id: randomUUID(),
             documentId: document.id,
@@ -2033,15 +2113,6 @@ export async function buildApp() {
               acceptanceReceiptHash: acceptanceReceipt.hash,
             },
           });
-          if (!remaining.length)
-            await ensureCanonicalExport(tx, {
-              documentId: document.id,
-              revision: currentDocument.revision + 1,
-              originalKey: currentDocument.previewKey!,
-              layers: (await documentInvitations(document.id, tx))
-                .filter((invitation) => invitation.state === "signed")
-                .flatMap(signedLayers),
-            });
         });
       } catch (error) {
         await removeFile(imageKey);
@@ -2053,6 +2124,100 @@ export async function buildApp() {
         acceptanceReceiptId: acceptanceReceipt!.id,
         acceptanceReceiptHash: acceptanceReceipt!.hash,
       };
+    },
+  );
+  /**
+   * The current signer declines. Like signing, it needs the mailbox check and
+   * a review of this revision, and it is kept as evidence with the reason.
+   * The document stops until the owner cancels it or continues without them.
+   */
+  app.post(
+    "/api/sign/:token/decline",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (req) => {
+      const body = z
+        .object({
+          reviewId: idSchema,
+          revision: z.number().int().positive(),
+          reason: z.string().trim().max(500).optional(),
+        })
+        .parse(req.body);
+      const reason = body.reason || null;
+      const initial = await recipient(req);
+      let declined: InvitationRow | undefined;
+      let declineReceipt: { id: string; hash: string } | undefined;
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select id from document where id = ${initial.document.id} for update`,
+        );
+        const { invitation: current, document } = await recipient(req, tx);
+        if (document.status !== "awaiting" || document.deletedAt)
+          fail(409, "This document is no longer available for signing.");
+        if (current.state !== "pending")
+          fail(409, "This request is no longer open.");
+        if (document.revision !== body.revision)
+          fail(
+            409,
+            "This document changed. Reload it to review the latest version.",
+          );
+        const recipients = await documentInvitations(document.id, tx);
+        if (!signingProgress(current, recipients).canSign)
+          fail(409, "Your turn opens once the earlier signers have finished.");
+        const authentication = await requireVerifiedMailbox(
+          req,
+          signerContext(current, document),
+          tx,
+        );
+        declineReceipt = await recordDecline(tx, {
+          documentId: document.id,
+          actor: current.id,
+          revision: document.revision,
+          reviewId: body.reviewId,
+          authentication,
+          reason,
+        });
+        await consumeSignerVerification(tx, authentication.verificationId);
+        [declined] = await tx
+          .update(invitations)
+          .set({
+            state: "declined",
+            declinedAt: new Date(),
+            declineReason: reason,
+          })
+          .where(
+            and(
+              eq(invitations.id, current.id),
+              eq(invitations.state, "pending"),
+              sql`${invitations.expiresAt} > now()`,
+            ),
+          )
+          .returning();
+        if (!declined) fail(409, "This signing link is no longer available.");
+        await tx
+          .update(documents)
+          .set({
+            revision: sql`${documents.revision} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(eq(documents.id, document.id));
+        await tx.insert(audit).values({
+          id: randomUUID(),
+          documentId: document.id,
+          actor: current.id,
+          event: "signature_declined",
+          details: {
+            intendedEmail: current.email,
+            signingOrder: current.signingOrder,
+            reviewedRevision: document.revision,
+            reviewId: body.reviewId,
+            authentication,
+            reason,
+            declineReceiptHash: declineReceipt.hash,
+          },
+        });
+      });
+      emailOwnerAboutDeclineLater(declined!, req.log);
+      return { state: "declined", declineReceiptHash: declineReceipt!.hash };
     },
   );
   registerRecipientRecordRoutes(app);

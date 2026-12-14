@@ -410,6 +410,16 @@ describe("Admin API keys", () => {
       expect(mail.text).toContain(links[0].url);
     }
 
+    // After a decline a key may continue without the signer, as it may revoke.
+    // Nobody declined here, so the route answers, but refuses.
+    const continued = await keyRequest(
+      `/documents/${document.id}/invitations/${links[0].id}/continue`,
+      secret,
+      "POST",
+      {},
+    );
+    expect(continued.status, await continued.clone().text()).toBe(409);
+
     expect(
       (
         await (
