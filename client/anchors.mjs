@@ -26,6 +26,8 @@ export const closePdf = (pdf) => pdf.loadingTask.destroy();
 const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
 
 // Axis-aligned box of one text run in viewport space (points, top-left origin).
+// For text that reads left to right on the displayed page, the box runs from
+// the baseline (bottom) up one font size (top), and `upright` is true.
 function runBox(viewport, item) {
   const [a, b, c, d, e, f] = item.transform;
   const along = Math.hypot(a, b) || 1,
@@ -44,11 +46,13 @@ function runBox(viewport, item) {
   ].map(([x, y]) => viewport.convertToViewportPoint(x, y));
   const xs = corners.map((p) => p[0]),
     ys = corners.map((p) => p[1]);
+  const run = [corners[1][0] - corners[0][0], corners[1][1] - corners[0][1]];
   return {
     left: Math.min(...xs),
     right: Math.max(...xs),
     top: Math.min(...ys),
     bottom: Math.max(...ys),
+    upright: run[0] > 0 && Math.abs(run[1]) <= 0.01 * run[0],
   };
 }
 
@@ -121,13 +125,20 @@ function rangeBox(line, from, to) {
       span.box.left + (width * Math.max(0, from - span.start)) / length;
     const right =
       span.box.left + (width * (Math.min(to, span.end) - span.start)) / length;
-    const part = { left, right, top: span.box.top, bottom: span.box.bottom };
+    const part = {
+      left,
+      right,
+      top: span.box.top,
+      bottom: span.box.bottom,
+      upright: span.box.upright,
+    };
     box = box
       ? {
           left: Math.min(box.left, part.left),
           right: Math.max(box.right, part.right),
           top: Math.min(box.top, part.top),
           bottom: Math.max(box.bottom, part.bottom),
+          upright: box.upright && part.upright,
         }
       : part;
   }
@@ -245,13 +256,37 @@ export function findAnchor(layout, spec) {
 
 const GAP = 4;
 
+// The server stamps field text in Helvetica and measures it with the font's
+// full bounding box: at least one em above the baseline and 0.225 em below
+// (shared/pdf-text.ts). It shrinks the text to fit the box height and centres
+// it vertically. Returns the size the server will use and how far below the
+// box's top edge the baseline will sit, both in points.
+const TEXT_ASCENT = 1,
+  TEXT_DESCENT = 0.225;
+export function textBaseline(boxHeight, fontSize) {
+  const size = Math.min(fontSize, boxHeight / (TEXT_ASCENT + TEXT_DESCENT));
+  return {
+    size,
+    offset:
+      (boxHeight - (TEXT_ASCENT + TEXT_DESCENT) * size) / 2 +
+      TEXT_ASCENT * size,
+  };
+}
+
 // Places a box of the given size relative to an anchor. Sizes are in points.
-export function placeBox(anchor, page, spec, defaults) {
+// With `baseline` (points below the box's top edge), a box to the right or
+// left of the anchor puts that line on the anchor's baseline instead of
+// centring on the anchor.
+export function placeBox(anchor, page, spec, defaults, baseline) {
   const a = anchor.box;
   const width = spec.width ?? defaults.width;
   const height = spec.height ?? defaults.height(a);
   const dx = spec.dx ?? 0,
     dy = spec.dy ?? 0;
+  const besideTop =
+    baseline === undefined
+      ? (a.top + a.bottom) / 2 - height / 2
+      : a.bottom - baseline;
   let left, top;
   switch (spec.position ?? defaults.position) {
     case "above":
@@ -264,11 +299,11 @@ export function placeBox(anchor, page, spec, defaults) {
       break;
     case "right":
       left = a.right + GAP;
-      top = (a.top + a.bottom) / 2 - height / 2;
+      top = besideTop;
       break;
     case "left":
       left = a.left - GAP - width;
-      top = (a.top + a.bottom) / 2 - height / 2;
+      top = besideTop;
       break;
     case "over":
       left = a.left;
