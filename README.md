@@ -288,7 +288,8 @@ Signatures: 20 active entries, PNG uploads under 2 MB. Each document may produce
 to 30 exports; identical revision/format/sealing-policy exports are reused. Drawing, PDF parsing,
 rendering and HTTP requests have input/resource/time limits.
 The API allows 180 requests a minute per client address, with stricter limits
-for sign-in, uploads, exports and email codes. Page files (the app shell,
+for sign-in, uploads, exports and email codes. Refused requests count too, for
+example one with a wrong API key. Page files (the app shell,
 scripts, styles and icons) are not rate-limited, so a busy office behind one
 address never receives a blank page. Pages other than sign-in and Documents,
 and the PDF libraries, load when first opened; an open tab that asks for code

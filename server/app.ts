@@ -308,6 +308,13 @@ async function freeze(
     };
   });
 }
+/**
+ * Whether the request reached an API route. The matched route decides, never
+ * the raw address: that can spell the same route in another way (/%61pi/).
+ */
+function isApiRequest(req: FastifyRequest) {
+  return req.routeOptions.url?.startsWith("/api/") ?? false;
+}
 type InvitationRow = typeof invitations.$inferSelect;
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 async function documentInvitations(documentId: string, reader: Reader = db) {
@@ -750,18 +757,22 @@ export async function buildApp() {
     timeWindow: "1 minute",
     // Only the API is limited. Page files are static, and counting them let a
     // busy office behind one address receive a blank page.
-    allowList: (req) => !req.url.startsWith("/api/"),
+    allowList: (req) => !isApiRequest(req),
   });
   app.decorateRequest("apiKey", null);
   app.addHook("onRequest", async (req, reply) => {
-    if (req.url.startsWith("/api/"))
-      reply.header("Cache-Control", "private, no-store");
+    if (isApiRequest(req)) reply.header("Cache-Control", "private, no-store");
+  });
+  // The rate limiter is an onRequest hook of each route. These checks wait for
+  // the next step, so that a refused key or request has been counted.
+  app.addHook("preParsing", async (req) => {
     // A bearer key is never attached by a browser on its own, so key requests
-    // skip the cross-site checks below. Invalid keys are refused here.
-    if (await authenticateApiKey(req)) return;
+    // skip the cross-site checks below. Invalid keys are refused here. Page
+    // files are not limited, so they do not look at keys at all.
+    if (isApiRequest(req) && (await authenticateApiKey(req))) return;
     if (
       !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
-      !req.url.startsWith("/api/auth/")
+      !req.routeOptions.url?.startsWith("/api/auth/")
     ) {
       if (
         req.headers.origin !== config.APP_URL ||
@@ -2234,15 +2245,18 @@ export async function buildApp() {
       .where(eq(audit.documentId, document.id))
       .orderBy(audit.createdAt);
   });
+  // An address under /api/ that no other route has. As a route of its own it
+  // follows the same rules as the rest of the API.
+  app.all("/api/*", async (_req, reply) =>
+    reply.status(404).send({ message: "Not found." }),
+  );
   if (existsSync(resolve("dist/index.html"))) {
     await app.register(fastifyStatic, {
       root: resolve("dist"),
       wildcard: false,
     });
-    app.setNotFoundHandler((req, reply) =>
-      req.url.startsWith("/api/")
-        ? reply.status(404).send({ message: "Not found." })
-        : reply.header("Cache-Control", "no-cache").sendFile("index.html"),
+    app.setNotFoundHandler((_req, reply) =>
+      reply.header("Cache-Control", "no-cache").sendFile("index.html"),
     );
   }
   return app;
