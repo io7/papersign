@@ -555,14 +555,19 @@ async function startTurns(
  * next revision. When no request holds the queue any more, the document is
  * completed and its final PDF and record are queued. A document that nobody
  * signed is never completed: the caller's change is refused and rolled back.
+ *
+ * `signed` decides what counts as signed. That is a consent record, because the
+ * final PDF and record need one. Only a revocation also accepts a signature from
+ * before consent was recorded; such a document is completed without them.
  */
 async function finishOrContinue(
   tx: Transaction,
   document: typeof documents.$inferSelect,
   recipients: InvitationRow[],
+  signed: typeof hasAcceptance = hasAcceptance,
 ) {
   const finished = !recipients.some(holdsQueue);
-  if (finished && !(await signedByAnyone(document.id, tx)))
+  if (finished && !(await signed(document.id, tx)))
     fail(409, "Nobody else is left to sign. Cancel the document instead.");
   await tx
     .update(documents)
@@ -1556,7 +1561,7 @@ export async function buildApp() {
         if (!revoked) fail(409, "Only a pending signing link can be revoked.");
         const remaining = await documentInvitations(id, tx);
         due = await startTurns(tx, id, u.id, newTurns(before, remaining));
-        await finishOrContinue(tx, currentDocument, remaining);
+        await finishOrContinue(tx, currentDocument, remaining, signedByAnyone);
         await tx.insert(audit).values({
           id: randomUUID(),
           documentId: id,

@@ -275,3 +275,48 @@ describe("Revoking the last pending request", () => {
     expect(final.sealPolicyId).toBe(POLICY);
   });
 });
+
+describe("A signature from before consent was recorded", () => {
+  /** One signer signed then; the other still holds the queue. */
+  async function earlierSignature(
+    other: Partial<typeof invitations.$inferInsert>,
+  ) {
+    const document = await fixtures.document(ownerId, { status: "awaiting" });
+    await fixtures.invitation(document.id, 1, {
+      state: "signed",
+      signedAt: new Date(),
+      imageKey: await storeFile(await signaturePng(), "png"),
+    });
+    return { document, last: await fixtures.invitation(document.id, 2, other) };
+  }
+  const act = (documentId: string, invitationId: string, action: string) =>
+    browser.request(
+      `/documents/${documentId}/invitations/${invitationId}/${action}`,
+      {},
+    );
+  const statusOf = async (id: string) =>
+    (await db.select().from(documents).where(eq(documents.id, id)))[0].status;
+
+  it("does not complete a document by continuing without the signer who declined", async () => {
+    const { document, last } = await earlierSignature({
+      state: "declined",
+      declinedAt: new Date(),
+    });
+    const refused = await act(document.id, last.id, "continue");
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(await statusOf(document.id)).toBe("awaiting");
+    const [signer] = await db
+      .select()
+      .from(invitations)
+      .where(eq(invitations.id, last.id));
+    expect(signer.continuedWithoutAt).toBeNull();
+  });
+
+  it("still completes one when the last open request is revoked, without a final record", async () => {
+    const { document, last } = await earlierSignature({});
+    const revoked = await act(document.id, last.id, "revoke");
+    expect(revoked.statusCode, revoked.body).toBe(200);
+    expect(await statusOf(document.id)).toBe("completed");
+    expect(await canonicalExport(document.id)).toBeUndefined();
+  });
+});
