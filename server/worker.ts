@@ -12,6 +12,7 @@ import {
   verifiedEvidenceFile,
 } from "./evidence.js";
 import { assertStorageBudget } from "./storage-usage.js";
+import { maySeal } from "./signed-state.js";
 import { workerHeartbeat } from "./operations.js";
 import { config } from "./config.js";
 import {
@@ -66,8 +67,14 @@ await queue.work<{ exportId: string }>(
           record.layers,
           record.rasterize,
         );
-        const sealed = record.sealPolicyId
-          ? await requestCertificateSeal(rendered, record.sealPolicyId)
+        // The policy was frozen when the export was queued. Ask again before the
+        // seal is made: an export that must not carry one is finished without it.
+        const sealPolicyId =
+          record.sealPolicyId && (await maySeal(record))
+            ? record.sealPolicyId
+            : "";
+        const sealed = sealPolicyId
+          ? await requestCertificateSeal(rendered, sealPolicyId)
           : null;
         const bytes = sealed?.bytes ?? rendered;
         await db.transaction(async (tx) => {
@@ -91,6 +98,7 @@ await queue.work<{ exportId: string }>(
               state: "ready",
               fileKey,
               sha256: sha256(bytes),
+              sealPolicyId,
               seal: sealed?.report ?? null,
             })
             .where(
@@ -105,7 +113,11 @@ await queue.work<{ exportId: string }>(
               "PDF processing was interrupted. Prepare the download again.",
             );
           if (record.canonical) {
-            await recordFinalization(tx, record, { fileKey, bytes });
+            await recordFinalization(
+              tx,
+              { ...record, sealPolicyId },
+              { fileKey, bytes },
+            );
             // Check the entire portable record before committing any ready artifact.
             if (record.evidenceComplete) {
               const evidence = await completedEvidence(record.documentId, tx, {
@@ -139,7 +151,7 @@ await queue.work<{ exportId: string }>(
               evidenceComplete: record.evidenceComplete,
               rasterize: record.rasterize,
               sha256: sha256(bytes),
-              sealPolicyId: record.sealPolicyId,
+              sealPolicyId,
             },
           });
           if (sealed)
@@ -150,7 +162,7 @@ await queue.work<{ exportId: string }>(
               event: "certificate_sealed",
               details: {
                 exportId: record.id,
-                policyId: record.sealPolicyId,
+                policyId: sealPolicyId,
                 sha256: sha256(bytes),
                 ...sealed.report,
               },

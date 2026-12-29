@@ -48,6 +48,12 @@ import {
 import { assertStorageBudget, assertExportBudget } from "./storage-usage.js";
 import { registerRecipientRecordRoutes } from "./recipient-records.js";
 import {
+  hasAcceptance,
+  isSignedExport,
+  sealPolicyFor,
+  signedByAnyone,
+} from "./signed-state.js";
+import {
   authenticateApiKey,
   recordApiKeyRequest,
   registerApiKeyRoutes,
@@ -538,7 +544,8 @@ async function startTurns(
 /**
  * After a request was signed, revoked or left out, moves the document to its
  * next revision. When no request holds the queue any more, the document is
- * completed, and if anyone signed, its final PDF and record are queued.
+ * completed and its final PDF and record are queued. A document that nobody
+ * signed is never completed: the caller's change is refused and rolled back.
  */
 async function finishOrContinue(
   tx: Transaction,
@@ -546,6 +553,8 @@ async function finishOrContinue(
   recipients: InvitationRow[],
 ) {
   const finished = !recipients.some(holdsQueue);
+  if (finished && !(await signedByAnyone(document.id, tx)))
+    fail(409, "Nobody else is left to sign. Cancel the document instead.");
   await tx
     .update(documents)
     .set({
@@ -555,13 +564,7 @@ async function finishOrContinue(
     })
     .where(eq(documents.id, document.id));
   if (!finished) return;
-  const acceptance = await tx.query.evidenceRecords.findFirst({
-    where: and(
-      eq(evidenceRecords.documentId, document.id),
-      eq(evidenceRecords.kind, "acceptance"),
-    ),
-  });
-  if (acceptance)
+  if (await hasAcceptance(document.id, tx))
     await ensureCanonicalExport(tx, {
       documentId: document.id,
       revision: document.revision + 1,
@@ -1196,12 +1199,16 @@ export async function buildApp() {
             409,
             "Review and sign this document before preparing its completed download.",
           );
+        const sealPolicyId = await sealPolicyFor(
+          { documentId: id, revision: document.revision },
+          tx,
+        );
         const existing = await tx.query.exportsTable.findFirst({
           where: and(
             eq(exportsTable.documentId, id),
             eq(exportsTable.revision, document.revision),
             eq(exportsTable.rasterize, body.rasterize),
-            eq(exportsTable.sealPolicyId, config.SEAL_POLICY_ID ?? ""),
+            eq(exportsTable.sealPolicyId, sealPolicyId),
             inArray(exportsTable.state, ["queued", "working", "ready"]),
           ),
           orderBy: desc(exportsTable.createdAt),
@@ -1247,7 +1254,7 @@ export async function buildApp() {
               documentId: id,
               revision: document.revision,
               rasterize: body.rasterize,
-              sealPolicyId: config.SEAL_POLICY_ID ?? "",
+              sealPolicyId,
               originalKey: document.fileKey,
               layers,
               sourceFiles,
@@ -1297,6 +1304,7 @@ export async function buildApp() {
       error: record!.error,
       sealPolicyId: record!.sealPolicyId,
       seal: record!.seal,
+      signed: await isSignedExport(record!),
     };
   });
   app.get("/api/exports/:id/download", async (req, reply) => {
@@ -1308,10 +1316,16 @@ export async function buildApp() {
     const doc = await ownerDoc(record!.documentId, u.id);
     if (record!.state !== "ready" || !record!.fileKey)
       fail(409, "This PDF is still being prepared.");
+    const signed = await isSignedExport(record!);
+    const name =
+      doc.name.replace(/\.pdf$/i, "") +
+      (signed ? "-signed" : "") +
+      (record!.rasterize ? "-rasterized" : "") +
+      ".pdf";
     return reply
       .header(
         "Content-Disposition",
-        `attachment; filename="signed.pdf"; filename*=UTF-8''${encodeURIComponent(doc.name.replace(/\.pdf$/i, "") + "-signed" + (record!.rasterize ? "-rasterized" : "") + ".pdf")}`,
+        `attachment; filename="${signed ? "signed" : "document"}.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`,
       )
       .type("application/pdf")
       .send(await verifiedEvidenceFile(record!.fileKey!, record!.sha256!));
@@ -1527,10 +1541,7 @@ export async function buildApp() {
           )
           .returning();
         if (!revoked) fail(409, "Only a pending signing link can be revoked.");
-        const remaining = await tx
-          .select()
-          .from(invitations)
-          .where(eq(invitations.documentId, id));
+        const remaining = await documentInvitations(id, tx);
         due = await startTurns(tx, id, u.id, newTurns(before, remaining));
         await finishOrContinue(tx, currentDocument, remaining);
         await tx.insert(audit).values({
@@ -1575,17 +1586,6 @@ export async function buildApp() {
         if (!skipped)
           fail(409, "Only a signer who declined can be left out this way.");
         const remaining = await documentInvitations(id, tx);
-        const signedByAnyone = await tx.query.evidenceRecords.findFirst({
-          where: and(
-            eq(evidenceRecords.documentId, id),
-            eq(evidenceRecords.kind, "acceptance"),
-          ),
-        });
-        if (!remaining.some(holdsQueue) && !signedByAnyone)
-          fail(
-            409,
-            "Nobody else is left to sign. Cancel the document instead.",
-          );
         due = await startTurns(tx, id, u.id, newTurns(before, remaining));
         await finishOrContinue(tx, currentDocument, remaining);
         await tx.insert(audit).values({

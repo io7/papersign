@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "./db.js";
-import { config } from "./config.js";
 import { documents, exportsTable, invitations, user, audit } from "./schema.js";
 import { evidenceRecords, evidenceTimestamps } from "./evidence-schema.js";
 import { loadFile, sha256, storeFile } from "./storage.js";
@@ -12,6 +11,7 @@ import {
   verifyEvidenceManifest,
 } from "./evidence-core.js";
 import { assertExportBudget, assertStorageBudget } from "./storage-usage.js";
+import { sealPolicyFor } from "./signed-state.js";
 import type {
   EvidenceBody,
   EvidenceFile,
@@ -400,7 +400,7 @@ export async function ensureCanonicalExport(
       rasterize: false,
       canonical: true,
       evidenceComplete,
-      sealPolicyId: config.SEAL_POLICY_ID ?? "",
+      sealPolicyId: await sealPolicyFor(input, tx),
       originalKey: input.originalKey,
       layers: input.layers,
       sourceFiles,

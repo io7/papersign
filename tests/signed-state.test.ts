@@ -1,0 +1,277 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import type { FastifyInstance } from "fastify";
+vi.mock("../server/mail.js", () => ({
+  mailConfigured: () => true,
+  sendSecurityMail: async () => {},
+}));
+// These tests read what is queued; nothing here is rendered.
+vi.mock("../server/queue.js", () => ({ queue: { send: async () => {} } }));
+import { buildApp } from "../server/app.js";
+import { config } from "../server/config.js";
+import { db, pool } from "../server/db.js";
+import {
+  documents,
+  exportsTable,
+  invitations,
+  signatures,
+} from "../server/schema.js";
+import { maySeal } from "../server/signed-state.js";
+import { sha256, storeFile } from "../server/storage.js";
+import { SIGNING_CONSENT } from "../shared/signing-consent.js";
+import { samplePdf, signaturePng } from "./fixtures.js";
+import {
+  Fixtures,
+  requireIsolatedDatabase,
+  type InProcessBrowser,
+} from "./helpers/in-process.js";
+
+const fixtures = new Fixtures();
+const POLICY = "ab".repeat(32);
+const configuredPolicy = config.SEAL_POLICY_ID;
+let app: FastifyInstance,
+  browser: InProcessBrowser,
+  ownerId = "";
+
+beforeAll(async () => {
+  requireIsolatedDatabase();
+  config.SEAL_POLICY_ID = POLICY;
+  app = await buildApp();
+  ({ browser, id: ownerId } = await fixtures.owner(app));
+});
+// An account may have three PDFs in preparation, and a local worker takes any
+// that stay queued.
+afterEach(() => fixtures.finishExports());
+afterAll(async () => {
+  config.SEAL_POLICY_ID = configuredPolicy;
+  await fixtures.remove();
+  await app?.close();
+  await pool.end();
+});
+
+async function prepare(document: { id: string; revision: number }) {
+  const response = await browser.request(`/documents/${document.id}/exports`, {
+    rasterize: false,
+    revision: document.revision,
+  });
+  expect(response.statusCode, response.body).toBe(202);
+  return response.json() as { id: string; sealPolicyId: string };
+}
+async function canonicalExport(documentId: string) {
+  const [record] = await db
+    .select()
+    .from(exportsTable)
+    .where(
+      and(
+        eq(exportsTable.documentId, documentId),
+        eq(exportsTable.canonical, true),
+      ),
+    );
+  return record;
+}
+async function savedSignature() {
+  const bytes = await signaturePng(),
+    fileKey = await storeFile(bytes, "png");
+  const [signature] = await db
+    .insert(signatures)
+    .values({
+      id: randomUUID(),
+      userId: ownerId,
+      name: "Fixture signature",
+      source: "drawn",
+      fileKey,
+      width: 240,
+      height: 80,
+    })
+    .returning();
+  return signature;
+}
+
+describe("The organization seal needs a completed document that somebody signed", () => {
+  it("asks for no seal on a draft or on a completed document without a signature", async () => {
+    const draft = await fixtures.document(ownerId);
+    const unsigned = await fixtures.document(ownerId, { status: "completed" });
+    for (const document of [draft, unsigned])
+      expect((await prepare(document)).sealPolicyId).toBe("");
+  });
+
+  it("asks for no seal when a signed request is cancelled", async () => {
+    const document = await fixtures.document(ownerId, { status: "awaiting" });
+    const signer = await fixtures.invitation(document.id, 1);
+    await fixtures.acceptance(document.id, signer.id);
+    const cancelled = await browser.request(
+      `/documents/${document.id}/cancel`,
+      { revision: document.revision, reason: "Fixture" },
+    );
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    expect((await canonicalExport(document.id)).sealPolicyId).toBe("");
+    expect((await prepare(cancelled.json())).sealPolicyId).toBe("");
+  });
+
+  it("asks for the seal when the owner finalizes their own signature", async () => {
+    const signature = await savedSignature();
+    const document = await fixtures.document(ownerId, {
+      placements: [
+        {
+          id: randomUUID(),
+          signatureId: signature.id,
+          pageIndex: 0,
+          x: 0.1,
+          y: 0.2,
+          width: 0.3,
+          height: 0.1,
+        },
+      ],
+    });
+    const review = await browser.request(`/documents/${document.id}/review`, {
+      revision: document.revision,
+    });
+    expect(review.statusCode, review.body).toBe(200);
+    const finalized = await browser.request(
+      `/documents/${document.id}/finalize`,
+      {
+        revision: document.revision,
+        reviewId: review.json().reviewId,
+        consent: true,
+        consentVersion: SIGNING_CONSENT.version,
+      },
+    );
+    expect(finalized.statusCode, finalized.body).toBe(202);
+    expect((await canonicalExport(document.id)).sealPolicyId).toBe(POLICY);
+  });
+
+  it("answers the worker from the document's state now, not from the queued policy", async () => {
+    const document = await fixtures.document(ownerId, { status: "awaiting" });
+    const target = { documentId: document.id, revision: document.revision };
+    await fixtures.acceptance(document.id, `owner:${ownerId}`);
+    expect(await maySeal(target)).toBe(false);
+    await db
+      .update(documents)
+      .set({ status: "completed" })
+      .where(eq(documents.id, document.id));
+    expect(await maySeal(target)).toBe(true);
+    // An export queued from an earlier revision is not the final PDF.
+    expect(await maySeal({ ...target, revision: 0 })).toBe(false);
+    await db
+      .update(documents)
+      .set({ status: "cancelled" })
+      .where(eq(documents.id, document.id));
+    expect(await maySeal(target)).toBe(false);
+  });
+});
+
+describe("Download names", () => {
+  async function readyExport(document: { id: string; revision: number }) {
+    const bytes = await samplePdf(false),
+      fileKey = await storeFile(bytes, "pdf"),
+      id = randomUUID();
+    await db.insert(exportsTable).values({
+      id,
+      documentId: document.id,
+      revision: document.revision,
+      rasterize: false,
+      originalKey: fileKey,
+      layers: [],
+      state: "ready",
+      fileKey,
+      sha256: sha256(bytes),
+    });
+    return id;
+  }
+  async function download(id: string) {
+    const response = await browser.request(`/exports/${id}/download`);
+    expect(response.statusCode, response.body).toBe(200);
+    const info = (await browser.request(`/exports/${id}`)).json();
+    return {
+      disposition: String(response.headers["content-disposition"]),
+      signed: info.signed as boolean,
+    };
+  }
+
+  it("says signed only when somebody signed that version", async () => {
+    const document = await fixtures.document(ownerId);
+    const early = await readyExport(document);
+    expect(await download(early)).toEqual({
+      disposition: `attachment; filename="document.pdf"; filename*=UTF-8''Synthetic%20agreement.pdf`,
+      signed: false,
+    });
+    await fixtures.acceptance(document.id, `owner:${ownerId}`);
+    const [completed] = await db
+      .update(documents)
+      .set({ status: "completed", revision: document.revision + 1 })
+      .where(eq(documents.id, document.id))
+      .returning();
+    expect(await download(await readyExport(completed))).toEqual({
+      disposition: `attachment; filename="signed.pdf"; filename*=UTF-8''Synthetic%20agreement-signed.pdf`,
+      signed: true,
+    });
+    // The download made before anybody signed keeps its plain name.
+    expect((await download(early)).signed).toBe(false);
+  });
+});
+
+describe("Revoking the last pending request", () => {
+  const revoke = (documentId: string, invitationId: string) =>
+    browser.request(
+      `/documents/${documentId}/invitations/${invitationId}/revoke`,
+      {},
+    );
+
+  it("is refused while nobody has signed, and changes nothing", async () => {
+    const document = await fixtures.document(ownerId, { status: "awaiting" });
+    const first = await fixtures.invitation(document.id, 1);
+    const last = await fixtures.invitation(document.id, 2);
+    expect((await revoke(document.id, first.id)).statusCode).toBe(200);
+    const refused = await revoke(document.id, last.id);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().message).toBe(
+      "Nobody else is left to sign. Cancel the document instead.",
+    );
+    const [invitation] = await db
+      .select()
+      .from(invitations)
+      .where(eq(invitations.id, last.id));
+    expect(invitation.state).toBe("pending");
+    const [current] = await db
+      .select()
+      .from(documents)
+      .where(eq(documents.id, document.id));
+    expect([current.status, current.revision]).toEqual([
+      "awaiting",
+      document.revision + 1,
+    ]);
+  });
+
+  it("completes a signed document with the signatures in signing order", async () => {
+    const document = await fixtures.document(ownerId, { status: "awaiting" });
+    // Stored in the opposite order, as after a series of updates.
+    const pending = await fixtures.invitation(document.id, 3);
+    const signed = [];
+    for (const order of [2, 1]) {
+      const imageKey = await storeFile(await signaturePng(), "png");
+      signed.unshift(imageKey);
+      const signer = await fixtures.invitation(document.id, order, {
+        state: "signed",
+        signedAt: new Date(),
+        imageKey,
+      });
+      await fixtures.acceptance(document.id, signer.id, order);
+    }
+    const response = await revoke(document.id, pending.id);
+    expect(response.statusCode, response.body).toBe(200);
+    const final = await canonicalExport(document.id);
+    expect(
+      final.layers.map((layer) => "imageKey" in layer && layer.imageKey),
+    ).toEqual(signed);
+    expect(final.sealPolicyId).toBe(POLICY);
+  });
+});

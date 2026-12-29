@@ -37,6 +37,13 @@ can get its own reminder later. The owner gets none of them about their own
 link. Links that had already expired when this was installed get no late
 notice.
 
+## Revoking the last request
+
+Revoking a request skips that person. When it is the last one that is still
+open and nobody has signed, the owner's own signature included, PaperSign
+refuses with 409 and the link stays valid: a document is never completed without
+a signature. Cancel the signing request instead.
+
 ## Declining
 
 The signer whose turn it is can decline instead of signing ("I won't sign
@@ -71,6 +78,7 @@ and `POST /api/documents/:id/invitations/:invitationId/continue`.
 - Owners and invited signers can scroll through the entire PDF. Page navigation
   remains available. The viewer loads each PDF once and renders nearby pages with
   bounded canvas memory.
+- A download is named `…-signed.pdf` only when somebody signed the document.
 - **Advanced download** opens a modal containing **Rasterize the download**.
   The ordinary **Prepare download** action always preserves the PDF's original
   text and content, even after a previous rasterized export.

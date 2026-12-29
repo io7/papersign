@@ -26,6 +26,7 @@ import { requireAccountVerification } from "./account-security.js";
 import { renderPdf } from "./pdf.js";
 import { loadFile, seal, sha256 } from "./storage.js";
 import { accountStorageBytes } from "./storage-usage.js";
+import { hasAcceptance } from "./signed-state.js";
 import {
   retainReview,
   recordAcceptance,
@@ -518,13 +519,7 @@ export async function registerDocumentLifecycleRoutes(
         })
         .where(eq(documents.id, id))
         .returning();
-      const acceptance = await tx.query.evidenceRecords.findFirst({
-        where: and(
-          eq(evidenceRecords.documentId, id),
-          eq(evidenceRecords.kind, "acceptance"),
-        ),
-      });
-      if (acceptance)
+      if (await hasAcceptance(id, tx))
         await ensureCanonicalExport(tx, {
           documentId: id,
           revision: updated.revision,

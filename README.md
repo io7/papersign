@@ -194,8 +194,10 @@ expires, tells the owner when it has expired, and emails a renewed link to its
 signer. An expired earlier request blocks later signers until the owner
 reissues or revokes it. Reissue replaces the old
 link. Revoking a request skips that person;
-the finished PDF includes only the people who signed. A changed document revision
-requires the recipient to review the updated PDF before signing.
+the finished PDF includes only the people who signed. The last open request can
+be revoked only when somebody has signed; otherwise cancel the signing request.
+A changed document revision requires the recipient to review the updated PDF
+before signing.
 
 Final acceptance automatically queues one immutable ordinary PDF. The final
 receipt fingerprints its portable evidence package; save it independently. The
@@ -298,7 +300,7 @@ read-only access to any uploaded original PDF and records that access in the
 administration audit. Removing a signature hides it from the library while
 retaining existing document/export references. Recipient signatures are separate
 immutable PNG copies. Signing locks
-the document; completed, wholly revoked or cancelled workflows can be exported.
+the document; completed or cancelled workflows can be exported.
 Expired pending links can be reissued or revoked by the owner.
 
 Export records serve as a durable outbox for pg-boss. A worker reconciles queued

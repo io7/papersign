@@ -23,6 +23,15 @@ its signature and evidence. It stores immutable bytes, SHA256, policy identity
 and verification metadata with an audit event. Failures never silently downgrade
 an intended sealed export to an unsealed download. Previews are not sealed.
 
+Only the final PDF of a completed document that somebody signed gets the seal:
+an invited signer who accepted, or the owner who reviewed and signed it. A
+download of a draft, of a cancelled document or of a document completed without
+a signature has no seal, and neither has the preserved PDF of a cancelled
+document. The rule (`server/signed-state.ts`) is applied when an export is
+created and again by the worker before it asks for the seal. An export that was
+queued with a policy and may not carry a seal is finished without one, and its
+record then names no policy.
+
 The restricted profile supports RSA keys >=2048 bits, supported NIST EC curves
 and SHA-256/384/512 signatures. RSA-PSS, SHA-1-signed chains, unsupported critical
 extensions and advanced path constraints are rejected. TSA certificates require

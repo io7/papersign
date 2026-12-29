@@ -186,6 +186,15 @@ const declinedSigner = computed(() =>
 const currentSigner = computed(() =>
   invitations.value.find((invitation) => invitation.canSign),
 );
+// Only a completed document that somebody signed gets the seal. It has a
+// completion record; a draft or a cancelled document has no sealed download.
+const downloadsAreSealed = computed(
+  () =>
+    certificateSealingEnabled.value &&
+    doc.value?.status === "completed" &&
+    !!completedRecord.value &&
+    completedRecord.value.state !== "unavailable",
+);
 const isMine = (invitation: { email: string }) =>
   invitation.email.toLowerCase() === currentUser.value?.email.toLowerCase();
 // The owner is never emailed about their own turn: they sign here.
@@ -611,7 +620,7 @@ async function pollExport() {
       busy.value = false;
       notice.value = exportJob.value.seal
         ? "Your PDF is ready with a verified certificate seal and trusted timestamp."
-        : "Your signed PDF is ready to download.";
+        : `Your ${exportJob.value.signed ? "signed " : ""}PDF is ready to download.`;
     } else if (exportJob.value.state === "failed") {
       busy.value = false;
       error.value =
@@ -1619,7 +1628,9 @@ async function sendEmail() {
               class="button secondary full download-ready"
               :href="`/api/exports/${exportJob.id}/download`"
               download
-              ><Download :size="18" />Download signed PDF</a
+              ><Download :size="18" />{{
+                exportJob.signed ? "Download signed PDF" : "Download PDF"
+              }}</a
             >
             <p class="hint">Your original PDF stays intact.</p>
             <button
@@ -1629,7 +1640,7 @@ async function sendEmail() {
             >
               Request document deletion
             </button>
-            <p v-if="certificateSealingEnabled" class="hint">
+            <p v-if="downloadsAreSealed" class="hint">
               Downloads include an organization certificate seal, trusted
               timestamp and embedded validation evidence.
             </p>
@@ -1671,7 +1682,7 @@ async function sendEmail() {
         </button>
       </div>
       <p id="advanced-download-description" class="muted">
-        Choose how to prepare your signed PDF.
+        Choose how to prepare your PDF.
       </p>
       <form @submit.prevent="startExport(rasterize)">
         <label class="checkbox"

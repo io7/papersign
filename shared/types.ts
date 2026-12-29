@@ -118,6 +118,8 @@ export interface ExportInfo {
   error: string | null;
   sealPolicyId?: string;
   seal?: CertificateSeal | null;
+  /** Whether the PDF shows a finished document that somebody signed. */
+  signed?: boolean;
 }
 export interface CertificateSeal {
   profile: "PAdES-B-LT";
