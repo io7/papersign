@@ -1,0 +1,21 @@
+import { z } from "zod";
+
+/**
+ * Characters that start a new line or change how one reads: controls, line and
+ * paragraph separators, and the marks that reverse the text around them.
+ */
+export const LINE_CONTROLS = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu;
+
+const lineBreak = new RegExp(`${LINE_CONTROLS.source}+`, "gu");
+/** Joins text that was typed or pasted over several lines into one line. */
+export const singleLine = (value: string) =>
+  value.replace(lineBreak, " ").trim();
+
+/**
+ * Names and reasons end up on a line of their own in emails and in the signing
+ * report. Every field for one uses this rule, so that no value can add a line.
+ */
+export const singleLineText = (max: number) =>
+  z.string().transform(singleLine).pipe(z.string().max(max));
+/** The name of a person: an account, a signer or someone invited. */
+export const personName = singleLineText(100).pipe(z.string().min(1));

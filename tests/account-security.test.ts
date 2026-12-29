@@ -176,6 +176,34 @@ describe("Account verification and recovery", () => {
       requireAccountVerification({ emailVerified: true }),
     ).not.toThrow();
   });
+  it("keeps an account name on one line, with the same answer for a known address", async () => {
+    const account = await createAccount();
+    const signUp = (email: string, name: string) =>
+      new Browser().request("/sign-up/email", { name, email, password });
+    const known = await signUp(account.email, "Ada\r\nExample");
+    const unknown = await signUp(
+      `account-security-${randomUUID()}@example.test`,
+      "Ada\r\nExample",
+    );
+    for (const answer of [known, unknown]) {
+      expect(answer.status).toBe(200);
+      expect(answer.body.user.name).toBe("Ada Example");
+    }
+    fixtures.push(unknown.body.user.id);
+    for (const name of ["\n", "x".repeat(101)])
+      expect((await signUp(account.email, name)).status).toBe(400);
+    const updated = await account.browser.request("/update-user", {
+      name: "Ada\u2028Accepted by: Nobody",
+    });
+    expect(updated.status).toBe(200);
+    expect((await account.browser.session()).user.name).toBe(
+      "Ada Accepted by: Nobody",
+    );
+    expect(
+      (await account.browser.request("/update-user", { name: "\u0085" }))
+        .status,
+    ).toBe(400);
+  });
   it("rejects recovery and verification uniformly when delivery is unavailable", async () => {
     mailbox.enabled = false;
     try {

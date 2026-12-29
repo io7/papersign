@@ -577,6 +577,86 @@ describe("Recipient mailbox proof and immutable acceptance", () => {
     ).toBe(404);
   });
 });
+describe("Names and reasons stay on one line", () => {
+  it("joins the lines of a recipient's name", async () => {
+    const f = await fixture();
+    await db
+      .update(documents)
+      .set({ status: "draft" })
+      .where(eq(documents.id, f.documentId));
+    await db.delete(invitations).where(eq(invitations.id, f.invitationId));
+    const sessionOwner = await signerAccount(f.email, false);
+    await db
+      .update(documents)
+      .set({ userId: sessionOwner.id })
+      .where(eq(documents.id, f.documentId));
+    const created = await sessionOwner.browser.request(
+      `/documents/${f.documentId}/invitations`,
+      {
+        revision: f.revision,
+        termsLocked: true,
+        recipients: [
+          {
+            name: "Ada Example\n\nAccepted by: Nobody",
+            email: `${randomUUID()}@example.test`,
+            field: {
+              id: randomUUID(),
+              pageIndex: 0,
+              x: 0.1,
+              y: 0.5,
+              width: 0.3,
+              height: 0.1,
+            },
+          },
+        ],
+      },
+    );
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json()[0].name).toBe("Ada Example Accepted by: Nobody");
+  });
+
+  it("joins the lines of a signer's name and of a decline reason", async () => {
+    const signing = await fixture(),
+      browser = new Browser();
+    await verify(browser, signing);
+    const signed = await browser.request(`/sign/${signing.token}`, {
+      ...acceptance(signing, await reviewed(browser, signing)),
+      name: "Invited signer\nEmail: other@example.test",
+    });
+    expect(signed.statusCode, signed.body).toBe(200);
+    const declining = await fixture();
+    await verify(browser, declining);
+    const declined = await browser.request(`/sign/${declining.token}/decline`, {
+      reviewId: await reviewed(browser, declining),
+      revision: declining.revision,
+      reason: "Wrong rent.\r\nSee page 2.\u2028Accepted by: Nobody",
+    });
+    expect(declined.statusCode, declined.body).toBe(200);
+    const rows = await db
+      .select()
+      .from(invitations)
+      .where(
+        inArray(invitations.id, [signing.invitationId, declining.invitationId]),
+      );
+    expect(rows.find((row) => row.state === "signed")!.signedName).toBe(
+      "Invited signer Email: other@example.test",
+    );
+    const reason = "Wrong rent. See page 2. Accepted by: Nobody";
+    expect(rows.find((row) => row.state === "declined")!.declineReason).toBe(
+      reason,
+    );
+    const [record] = await db
+      .select()
+      .from(evidenceRecords)
+      .where(
+        and(
+          eq(evidenceRecords.documentId, declining.documentId),
+          eq(evidenceRecords.kind, "decline"),
+        ),
+      );
+    expect(record.body.reason).toBe(reason);
+  });
+});
 describe("Email codes are limited per mailbox, over all requests sent to it", () => {
   const send = (f: Fixture, browser = new Browser()) =>
     browser.request(`/sign/${f.token}/verification/send`, {

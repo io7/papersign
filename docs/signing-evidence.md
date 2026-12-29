@@ -20,6 +20,11 @@ The portable TAR contains `original.pdf`, the exact reviewed PDFs, the signature
 images, `final.pdf`, `manifest.json`, `receipt.json`, `report.txt` and `verify.mjs`.
 It also contains `signature.json` when the record has a post-quantum manifest
 signature.
+`report.txt` says the same as `manifest.json` in words. `verify.mjs` rebuilds it
+from the checked manifest and fails when the text differs. Names and decline
+reasons are kept to one line when they are entered. A line break or another
+control character in an older record shows as an escape such as `\u000a`, so a
+value can never add a line of its own.
 Cancellation and completion with revoked recipients remain distinguishable from
 everybody signing. The archive is streamed with standard POSIX ustar records;
 there is no archive dependency, compression service or Python runtime.
@@ -53,6 +58,11 @@ newline. Canonical JSON sorts object keys, preserves array order and permits onl
 ordinary JSON values. The manifest binds all included document/signature bytes,
 ordered evidence events, consent and the finalization event. It intentionally
 excludes an optional later timestamp, so timestamping never changes this receipt.
+
+A package that was downloaded before reports could be compared still verifies.
+The verifier then says that it did not check `report.txt`; rely on
+`manifest.json`. A record completed since then says so in its finalization event
+(`verifiableReport`), so its package always needs a matching report.
 
 An acceptance fingerprint saved immediately after signing can instead be checked
 with `--acceptance <fingerprint>`. That anchors the person's review and acceptance;

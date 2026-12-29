@@ -591,7 +591,7 @@ describe("Admin authorization, private records, account invitations and role rac
       `/account-invitations/${invited.token}/accept`,
       "",
       "POST",
-      { name: "Invited admin", password },
+      { name: "Invited\r\nadmin", password },
     );
     expect(accepted.status, await accepted.clone().text()).toBe(200);
     expect(await accepted.json()).toMatchObject({
@@ -601,6 +601,12 @@ describe("Admin authorization, private records, account invitations and role rac
     expect(accepted.headers.getSetCookie()).toHaveLength(0);
     expect(await rememberInvited(invited.email)).toHaveLength(1);
     expect((await rememberInvited(invited.email))[0].role).toBe("admin");
+    const [account] = (
+      await database.query('select name from "user" where email = $1', [
+        invited.email,
+      ])
+    ).rows;
+    expect(account.name).toBe("Invited admin");
     expect(
       (await request(`/account-invitations/${invited.token}`)).status,
     ).toBe(404);

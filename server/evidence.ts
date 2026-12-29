@@ -441,6 +441,8 @@ export async function recordFinalization(
       pdfSha256: sha256(file.bytes),
       sealPolicyId: record.sealPolicyId,
       acceptanceHashes: acceptances.map((acceptance) => acceptance.hash),
+      // Tells a verifier to expect a report it can rebuild in every package.
+      verifiableReport: true,
     },
     files: [
       {

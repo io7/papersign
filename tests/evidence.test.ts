@@ -22,6 +22,7 @@ import {
   verifyEvidenceDirectory,
 } from "../server/evidence-verifier.js";
 import { tarHeader } from "../server/evidence-archive.js";
+import { evidenceReport } from "../server/evidence-report.js";
 import type { EvidenceManifest, EvidenceRecord } from "../shared/evidence.js";
 
 const execute = promisify(execFile);
@@ -427,6 +428,103 @@ describe("portable signing evidence", () => {
     expect(extracted.stdout).toBe(bytes.toString());
     expect(() => tarHeader("../unsafe", 1)).toThrow("Invalid archive member");
     expect((await readFile(tar)).length % 512).toBe(0);
+  });
+});
+
+describe("report.txt says what the manifest says", () => {
+  /** A package as PaperSign makes it now, for a record completed now or earlier. */
+  async function reported(data = fixture(), completedNow = true) {
+    if (completedNow) {
+      data.manifest.records.at(-1)!.body.verifiableReport = true;
+      rehash(data.manifest);
+    }
+    const pack = await directory(data);
+    const report = evidenceReport(pack.manifest, createReceipt(pack.manifest));
+    await writeFile(join(pack.dir, "report.txt"), report);
+    return { ...pack, report };
+  }
+  const offline = (dir: string) =>
+    execute(process.execPath, [join(dir, "verify.mjs"), dir], {
+      env: { ...process.env, NODE_OPTIONS: "" },
+    });
+
+  it("rebuilds the report offline and compares it", async () => {
+    for (const data of [fixture(), declineFixture()]) {
+      const { dir } = await reported(data);
+      expect((await verifyEvidenceDirectory(dir)).reportChecked).toBe(true);
+      expect((await offline(dir)).stdout).toContain(
+        "report.txt says what the manifest says.",
+      );
+    }
+  });
+  it.each([true, false])(
+    "rejects a changed report (record completed with this release: %s)",
+    async (completedNow) => {
+      const { dir, report } = await reported(fixture(), completedNow);
+      await writeFile(
+        join(dir, "report.txt"),
+        report.replace("Accepted by: Test signer", "Accepted by: Someone else"),
+      );
+      await expect(verifyEvidenceDirectory(dir)).rejects.toThrow(
+        "report.txt does not say what manifest.json says",
+      );
+      await expect(offline(dir)).rejects.toMatchObject({ code: 1 });
+    },
+  );
+  it("does not let a changed report pass as one from an earlier release", async () => {
+    const { dir, report } = await reported();
+    for (const older of [
+      report.replace("Report format: papersign-report-v1\n", ""),
+      "",
+    ]) {
+      await writeFile(join(dir, "report.txt"), older);
+      await expect(verifyEvidenceDirectory(dir)).rejects.toThrow("report.txt");
+    }
+    await rm(join(dir, "report.txt"));
+    await expect(verifyEvidenceDirectory(dir)).rejects.toThrow("report.txt");
+  });
+  it("still verifies a package from an earlier release, and says what it did not check", async () => {
+    const { dir } = await directory();
+    await writeFile(
+      join(dir, "report.txt"),
+      "PaperSign signing record\n\nAgreement.pdf\nWording of an earlier release\n",
+    );
+    expect((await verifyEvidenceDirectory(dir)).reportChecked).toBe(false);
+    expect((await offline(dir)).stdout).toContain("report.txt was not checked");
+  });
+  it("shows line breaks in older records instead of following them", async () => {
+    const data = declineFixture();
+    const breaks = [
+      "\n",
+      "\r",
+      "\u0085",
+      "\u2028",
+      "\u2029",
+      "\u000b",
+      "\u202e",
+    ];
+    data.manifest.participants[1].name = `Jordan${breaks.join("")}Lee`;
+    data.manifest.records[1].body.statedName =
+      "Test signer\nEmail: other@example.invalid";
+    data.manifest.records[3].body.reason = `No\"\n\nAccepted by: Jordan Lee`;
+    data.manifest.document.name = "Agreement\u2028Outcome: all-signed.pdf";
+    rehash(data.manifest);
+    const { dir, report } = await reported(data);
+    const lines = report.split(/[\r\n\u0085\u2028\u2029\u000b\u202e]/);
+    expect(lines.filter((line) => line.startsWith("Accepted by:"))).toEqual([
+      "Accepted by: Test signer\\u000aEmail: other@example.invalid",
+    ]);
+    expect(lines.filter((line) => line.startsWith("Email:"))).toEqual([
+      "Email: signer@example.invalid",
+    ]);
+    expect(lines.filter((line) => line.startsWith("Outcome:"))).toEqual([
+      "Outcome: completed-with-declines",
+    ]);
+    expect(report).toContain(
+      "Declined to sign: Jordan\\u000a\\u000d\\u0085\\u2028\\u2029\\u000b\\u202eLee <",
+    );
+    expect((await verifyEvidenceDirectory(dir)).reportChecked).toBe(true);
+    expect((await offline(dir)).stdout).toContain("report.txt says");
   });
 });
 

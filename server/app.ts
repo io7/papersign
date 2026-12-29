@@ -77,6 +77,7 @@ import {
   type PlaceDateSettings,
 } from "../shared/place-date.js";
 import { signingSummaries, type SummaryRequest } from "./signing-summary.js";
+import { personName, singleLineText } from "./single-line.js";
 import { SIGNING_LINK_MS, signingLinkText } from "./signing-link.js";
 import { SIGNING_CONSENT } from "../shared/signing-consent.js";
 import {
@@ -1357,7 +1358,7 @@ export async function buildApp() {
         recipients: z
           .array(
             z.object({
-              name: z.string().trim().min(1).max(100),
+              name: personName,
               email: z.string().trim().email().max(254),
               field: fieldSchema,
               textFields: z.array(recipientTextFieldSchema).max(10).default([]),
@@ -1947,7 +1948,7 @@ export async function buildApp() {
         fail(409, "This document is no longer available for signing.");
       const body = z
         .object({
-          name: z.string().trim().min(1).max(100),
+          name: personName,
           consent: z.literal(true),
           consentVersion: z.literal(SIGNING_CONSENT.version),
           reviewId: idSchema,
@@ -2150,7 +2151,7 @@ export async function buildApp() {
         .object({
           reviewId: idSchema,
           revision: z.number().int().positive(),
-          reason: z.string().trim().max(500).optional(),
+          reason: singleLineText(500).optional(),
         })
         .parse(req.body);
       const reason = body.reason || null;

@@ -10,6 +10,7 @@ import { config } from "./config.js";
 import { mailConfigured, sendSecurityMail } from "./mail.js";
 import { reportError } from "./alerts.js";
 import { emailHtml, type EmailDesign } from "./email-design.js";
+import { personName } from "./single-line.js";
 
 const verifiedFactorPaths = new Set([
   "/two-factor/verify-totp",
@@ -268,6 +269,19 @@ export const auth = betterAuth({
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      // Before Better Auth looks the address up: its answer must stay the same
+      // for a new and for a known address.
+      if (
+        ["/sign-up/email", "/update-user"].includes(ctx.path) &&
+        ctx.body?.name !== undefined
+      ) {
+        const name = personName.safeParse(ctx.body.name);
+        if (!name.success)
+          throw new APIError("BAD_REQUEST", {
+            message: "Enter a name of up to 100 characters.",
+          });
+        return { context: { body: { ...ctx.body, name: name.data } } };
+      }
       if (
         ["/request-password-reset", "/send-verification-email"].includes(
           ctx.path,
