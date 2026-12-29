@@ -92,6 +92,7 @@ import {
   type VerificationContext,
 } from "./signer-verification.js";
 import {
+  retainedReview,
   retainReview,
   recordAcceptance,
   recordDecline,
@@ -1074,7 +1075,7 @@ export async function buildApp() {
       const fileKey = await storeFile(bytes, "pdf");
       try {
         const pages = await inspectPdf(fileKey).catch((error) =>
-          fail(400, error.message),
+          fail(error.statusCode ?? 400, error.message),
         );
         const filename =
           upload!.filename
@@ -1902,7 +1903,12 @@ export async function buildApp() {
         .object({ revision: z.coerce.number().int().positive() })
         .parse(req.query);
       const initial = await recipient(req);
-      const review = await db.transaction(async (tx) => {
+      const target = {
+        documentId: initial.document.id,
+        actor: initial.invitation.id,
+        revision,
+      };
+      const reviewable = async (tx: Transaction) => {
         await tx.execute(
           sql`select id from document where id = ${initial.document.id} for update`,
         );
@@ -1923,15 +1929,25 @@ export async function buildApp() {
         const layers = recipients
           .filter((r) => r.state === "signed")
           .flatMap(signedLayers);
-        return retainReview(tx, {
-          documentId: document.id,
-          actor: invitation.id,
-          revision,
-          bytes: layers.length
-            ? await renderPdf(document.previewKey!, layers, false)
-            : await loadFile(document.previewKey!),
+        return { document, layers };
+      };
+      const start = await db.transaction(async (tx) => ({
+        ...(await reviewable(tx)),
+        review: await retainedReview(tx, target),
+      }));
+      let review = start.review;
+      if (!review) {
+        // No lock or database connection is held while the PDF is rendered, so
+        // the request is checked again before its review is kept.
+        const previewKey = start.document.previewKey!;
+        const bytes = start.layers.length
+          ? await renderPdf(previewKey, start.layers, false)
+          : await loadFile(previewKey);
+        review = await db.transaction(async (tx) => {
+          await reviewable(tx);
+          return retainReview(tx, { ...target, bytes });
         });
-      });
+      }
       return reply
         .type("application/pdf")
         .header("X-PaperSign-Review", review.id)

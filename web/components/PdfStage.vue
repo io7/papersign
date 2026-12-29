@@ -204,11 +204,14 @@ async function load() {
   await nextTick();
   await previousTask?.destroy().catch(() => {});
   if (currentGeneration !== generation) return;
+  let failure = "The PDF could not be opened. Reload the page and try again.";
   try {
     const response = await fetch(props.url, {
       credentials: "same-origin",
       signal: controller.signal,
     });
+    // Busy for a moment: the server says so, and that nothing is wrong.
+    if (response.status === 503) failure = (await response.json()).message;
     if (!response.ok) throw new Error("PDF request failed");
     const bytes = await response.arrayBuffer();
     if (currentGeneration !== generation) return;
@@ -233,7 +236,7 @@ async function load() {
     scrollToPage(props.pageIndex);
   } catch {
     if (currentGeneration !== generation) return;
-    error.value = "The PDF could not be opened. Reload the page and try again.";
+    error.value = failure;
     loading.value = false;
     reportReviewState();
   }

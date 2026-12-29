@@ -107,19 +107,10 @@ async function appendEvidence(
   return record;
 }
 
-export async function retainReview(
-  tx: Transaction,
-  input: {
-    documentId: string;
-    actor: string;
-    revision: number;
-    bytes: Buffer;
-  },
-) {
-  await tx.execute(
-    sql`select id from document where id = ${input.documentId} for update`,
-  );
-  const [existing] = await tx
+type ReviewTarget = { documentId: string; actor: string; revision: number };
+/** The PDF this person was already shown for this revision, if any. */
+export async function retainedReview(reader: Reader, input: ReviewTarget) {
+  const [existing] = await reader
     .select()
     .from(evidenceRecords)
     .where(
@@ -131,18 +122,33 @@ export async function retainReview(
       ),
     )
     .limit(1);
-  if (existing) {
-    const file = existing.files[0];
-    if (
-      !file ||
-      hashEvidenceRecord(
-        (({ hash: _hash, ...rest }) => rest)(portableEvidenceRecord(existing)),
-      ) !== existing.hash
-    )
-      throw integrityError();
-    await verifiedEvidenceFile(file.fileKey, file.sha256);
-    return { id: existing.id, sha256: file.sha256, fileKey: file.fileKey };
-  }
+  if (!existing) return;
+  const file = existing.files[0];
+  if (
+    !file ||
+    hashEvidenceRecord(
+      (({ hash: _hash, ...rest }) => rest)(portableEvidenceRecord(existing)),
+    ) !== existing.hash
+  )
+    throw integrityError();
+  await verifiedEvidenceFile(file.fileKey, file.sha256);
+  return { id: existing.id, sha256: file.sha256, fileKey: file.fileKey };
+}
+
+/**
+ * Keeps the PDF shown for a review. Render it before the transaction starts:
+ * that takes seconds, and this holds the document's lock. When somebody else
+ * was faster, their review stays and `bytes` is not used.
+ */
+export async function retainReview(
+  tx: Transaction,
+  input: ReviewTarget & { bytes: Buffer },
+) {
+  await tx.execute(
+    sql`select id from document where id = ${input.documentId} for update`,
+  );
+  const existing = await retainedReview(tx, input);
+  if (existing) return existing;
   const [document] = await tx
     .select({ userId: documents.userId })
     .from(documents)

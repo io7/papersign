@@ -289,11 +289,16 @@ to 30 exports; identical revision/format/sealing-policy exports are reused. Draw
 rendering and HTTP requests have input/resource/time limits.
 The API allows 180 requests a minute per client address, with stricter limits
 for sign-in, uploads, exports and email codes. Refused requests count too, for
-example one with a wrong API key. Page files (the app shell,
-scripts, styles and icons) are not rate-limited, so a busy office behind one
-address never receives a blank page. Pages other than sign-in and Documents,
-and the PDF libraries, load when first opened; an open tab that asks for code
-from an earlier release reloads that page once.
+example one with a wrong API key. Page files (the app shell, scripts, styles and
+icons) are not rate-limited, so a busy office behind one address never receives a
+blank page. Pages other than sign-in and Documents, and the PDF libraries, load
+when first opened; an open tab that asks for code from an earlier release reloads
+that page once.
+
+The web service works on two PDFs at a time, for uploads and for the PDFs shown
+for review. Twelve more can wait, for at most 20 seconds each. After that it
+answers 503 and asks to try again in a moment. The worker prepares final PDFs
+separately, one at a time. An owner can ask for 15 reviews a minute.
 
 A signing request can get 5 email codes an hour and 20 a day, with 5 tries for
 each code. One mailbox can get 20 codes an hour and 60 a day over all requests

@@ -4,9 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
+import { createSlots } from "./slots.js";
 import { filePath } from "./storage.js";
 import type { PageInfo, FrozenPlacement } from "../shared/types.js";
-async function run(command: string, args: string[], timeout: number) {
+/**
+ * All PDF work of this service, uploads included, goes through these slots.
+ * One process may use some 500 MB, and the service may use 1536 MB in all. The
+ * PDF worker is a service of its own and prepares one export at a time.
+ */
+const inPdfSlot = createSlots({
+  running: 2,
+  waiting: 12,
+  patience: 20_000,
+  busy: () =>
+    Object.assign(
+      new Error(
+        "PaperSign is preparing many PDFs right now. Wait a moment and try again.",
+      ),
+      { statusCode: 503, publicError: true },
+    ),
+});
+function run(command: string, args: string[], timeout: number) {
+  return inPdfSlot(() => runProcess(command, args, timeout));
+}
+function runProcess(command: string, args: string[], timeout: number) {
   return new Promise<void>((resolvePromise, reject) => {
     const child = spawn(command, args, {
       stdio: ["ignore", "ignore", "pipe"],

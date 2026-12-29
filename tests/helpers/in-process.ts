@@ -34,6 +34,15 @@ export class InProcessBrowser {
     private app: FastifyInstance,
     public ip = `127.52.${process.pid % 250}.${++clients}`,
   ) {}
+  get headers() {
+    return {
+      Origin: config.APP_URL,
+      "X-PaperSign": "1",
+      Cookie: [...this.cookies]
+        .map(([name, value]) => `${name}=${value}`)
+        .join("; "),
+    };
+  }
   async request(
     path: string,
     body?: unknown,
@@ -44,11 +53,7 @@ export class InProcessBrowser {
       url: `/api${path}`,
       remoteAddress: this.ip,
       headers: {
-        Origin: config.APP_URL,
-        "X-PaperSign": "1",
-        Cookie: [...this.cookies]
-          .map(([name, value]) => `${name}=${value}`)
-          .join("; "),
+        ...this.headers,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
