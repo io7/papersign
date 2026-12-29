@@ -30,7 +30,9 @@ a signature has no seal, and neither has the preserved PDF of a cancelled
 document. The rule (`server/signed-state.ts`) is applied when an export is
 created and again by the worker before it asks for the seal. An export that was
 queued with a policy and may not carry a seal is finished without one, and its
-record then names no policy.
+record then names no policy. Asking for the same download again returns that
+waiting export. A draft that an earlier release already sealed is not offered
+again; a new export without a seal is made instead.
 
 The restricted profile supports RSA keys >=2048 bits, supported NIST EC curves
 and SHA-256/384/512 signatures. RSA-PSS, SHA-1-signed chains, unsupported critical

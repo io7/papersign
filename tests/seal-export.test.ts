@@ -607,8 +607,11 @@ describe.skipIf(!integration)(
          select $1, id, revision, false, $2, file_key, '[]' from document where id = $3`,
         [id, policyId, draft.id],
       );
+      // Asking for the download again waits for that export.
+      expect((await prepare(false, draft)).id).toBe(id);
       const result = await finished(id);
       expect([result.sealPolicyId, result.seal]).toEqual(["", null]);
+      expect((await prepare(false, draft)).id).toBe(id);
       expect((await download(id)).subarray(0, 5).toString()).toBe("%PDF-");
       expect(await auditEvents(draft.id)).toEqual([
         { event: "export_finalized", sealPolicyId: "" },

@@ -37,6 +37,12 @@ import {
 
 const fixtures = new Fixtures();
 const POLICY = "ab".repeat(32);
+const SEAL = {
+  profile: "PAdES-B-LT" as const,
+  signerFingerprint: "cd".repeat(32),
+  timestamp: "2026-10-22T10:00:00.000Z",
+  tsaFingerprint: "ef".repeat(32),
+};
 const configuredPolicy = config.SEAL_POLICY_ID;
 let app: FastifyInstance,
   browser: InProcessBrowser,
@@ -166,6 +172,63 @@ describe("The organization seal needs a completed document that somebody signed"
       .set({ status: "cancelled" })
       .where(eq(documents.id, document.id));
     expect(await maySeal(target)).toBe(false);
+  });
+});
+
+describe("Exports that an earlier release prepared for a draft", () => {
+  /** That release asked for the configured seal on every export. */
+  async function earlierExport(
+    document: { id: string; revision: number },
+    values: Partial<typeof exportsTable.$inferInsert> = {},
+  ) {
+    const id = randomUUID();
+    await db.insert(exportsTable).values({
+      id,
+      documentId: document.id,
+      revision: document.revision,
+      rasterize: false,
+      sealPolicyId: POLICY,
+      originalKey: "fixture",
+      layers: [],
+      ...values,
+    });
+    return id;
+  }
+
+  it.each(["queued", "working"])(
+    "are used while %s, because the worker finishes them without a seal",
+    async (state) => {
+      const drafts = await Promise.all(
+        Array.from({ length: config.MAX_ACTIVE_EXPORTS }, () =>
+          fixtures.document(ownerId),
+        ),
+      );
+      const waiting = [];
+      for (const draft of drafts)
+        waiting.push(await earlierExport(draft, { state }));
+      // The account is at its limit, so a second export would be refused.
+      expect((await prepare(drafts[0])).id).toBe(waiting[0]);
+    },
+  );
+
+  it("are not handed out again once they carry a seal", async () => {
+    const draft = await fixtures.document(ownerId);
+    const sealed = await earlierExport(draft, {
+      state: "ready",
+      seal: SEAL,
+    });
+    const prepared = await prepare(draft);
+    expect(prepared.id).not.toBe(sealed);
+    expect(prepared.sealPolicyId).toBe("");
+  });
+
+  it("do not stand in for the sealed download of a signed document", async () => {
+    const document = await fixtures.document(ownerId, { status: "completed" });
+    await fixtures.acceptance(document.id, `owner:${ownerId}`);
+    const other = await earlierExport(document, { sealPolicyId: "" });
+    const prepared = await prepare(document);
+    expect(prepared.id).not.toBe(other);
+    expect(prepared.sealPolicyId).toBe(POLICY);
   });
 });
 

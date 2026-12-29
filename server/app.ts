@@ -7,7 +7,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { randomUUID, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
-import { eq, and, isNull, desc, inArray, sql } from "drizzle-orm";
+import { eq, and, isNull, desc, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { sendSecurityMail } from "./mail.js";
 import { reportError } from "./alerts.js";
@@ -50,6 +50,7 @@ import { registerRecipientRecordRoutes } from "./recipient-records.js";
 import {
   hasAcceptance,
   isSignedExport,
+  maySeal,
   sealPolicyFor,
   signedByAnyone,
 } from "./signed-state.js";
@@ -1217,16 +1218,23 @@ export async function buildApp() {
             409,
             "Review and sign this document before preparing its completed download.",
           );
-        const sealPolicyId = await sealPolicyFor(
-          { documentId: id, revision: document.revision },
-          tx,
-        );
+        const target = { documentId: id, revision: document.revision };
+        const sealPolicyId = await sealPolicyFor(target, tx);
+        // An unfinished export may have been queued with a seal policy that it
+        // must not get. The worker drops that policy, so it will do as well. A
+        // finished one has its seal already.
+        const sameSeal = (await maySeal(target, tx))
+          ? eq(exportsTable.sealPolicyId, sealPolicyId)
+          : or(
+              eq(exportsTable.sealPolicyId, sealPolicyId),
+              inArray(exportsTable.state, ["queued", "working"]),
+            );
         const existing = await tx.query.exportsTable.findFirst({
           where: and(
             eq(exportsTable.documentId, id),
             eq(exportsTable.revision, document.revision),
             eq(exportsTable.rasterize, body.rasterize),
-            eq(exportsTable.sealPolicyId, sealPolicyId),
+            sameSeal,
             inArray(exportsTable.state, ["queued", "working", "ready"]),
           ),
           orderBy: desc(exportsTable.createdAt),

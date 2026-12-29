@@ -168,7 +168,7 @@ export class Fixtures {
       .set({ state: "failed", error: "Synthetic export" })
       .where(
         and(
-          eq(exportsTable.state, "queued"),
+          inArray(exportsTable.state, ["queued", "working"]),
           inArray(
             exportsTable.documentId,
             db
