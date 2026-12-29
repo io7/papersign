@@ -113,6 +113,8 @@ export interface SigningSummary {
 }
 export interface ExportInfo {
   id: string;
+  /** The version of the document that the PDF was made from. */
+  revision: number;
   state: string;
   rasterize: boolean;
   error: string | null;

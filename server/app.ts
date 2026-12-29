@@ -1308,6 +1308,7 @@ export async function buildApp() {
           });
       return reply.status(202).send({
         id: record.id,
+        revision: record.revision,
         state: record.state,
         rasterize: record.rasterize,
         sealPolicyId: record.sealPolicyId,
@@ -1325,6 +1326,7 @@ export async function buildApp() {
     await ownerDoc(record!.documentId, u.id);
     return {
       id: record!.id,
+      revision: record!.revision,
       state: record!.state,
       rasterize: record!.rasterize,
       error: record!.error,

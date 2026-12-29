@@ -464,9 +464,11 @@ export async function registerDocumentLifecycleRoutes(
       };
     if (record.state !== "ready")
       return { state: record.state, error: record.error };
+    const sealed = Boolean(record.seal);
     if (!record.evidenceComplete)
       return {
         state: "ready",
+        sealed,
         evidenceComplete: false,
         message:
           "This request includes signatures added before PaperSign preserved signing evidence. The final PDF is available, but a complete signing record cannot be created for those earlier signatures.",
@@ -474,6 +476,7 @@ export async function registerDocumentLifecycleRoutes(
     const evidence = await completedEvidence(document.id);
     return {
       state: "ready",
+      sealed,
       evidenceComplete: true,
       receipt: evidence.receipt,
       timestamp: evidence.timestamp,

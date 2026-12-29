@@ -70,7 +70,11 @@ async function prepare(document: { id: string; revision: number }) {
     revision: document.revision,
   });
   expect(response.statusCode, response.body).toBe(202);
-  return response.json() as { id: string; sealPolicyId: string };
+  return response.json() as {
+    id: string;
+    revision: number;
+    sealPolicyId: string;
+  };
 }
 async function canonicalExport(documentId: string) {
   const [record] = await db
@@ -229,6 +233,41 @@ describe("Exports that an earlier release prepared for a draft", () => {
     const prepared = await prepare(document);
     expect(prepared.id).not.toBe(other);
     expect(prepared.sealPolicyId).toBe(POLICY);
+  });
+});
+
+describe("What the editor is told about downloads", () => {
+  it("names the version an export was made from", async () => {
+    const draft = await fixtures.document(ownerId, { revision: 4 });
+    const prepared = await prepare(draft);
+    expect(prepared.revision).toBe(4);
+    const info = await browser.request(`/exports/${prepared.id}`);
+    expect(info.json().revision).toBe(4);
+  });
+
+  it("says whether the completed PDF carries a seal", async () => {
+    for (const seal of [null, SEAL]) {
+      const document = await fixtures.document(ownerId, {
+        status: "completed",
+      });
+      await db.insert(exportsTable).values({
+        id: randomUUID(),
+        documentId: document.id,
+        revision: document.revision,
+        rasterize: false,
+        canonical: true,
+        evidenceComplete: false,
+        originalKey: "fixture",
+        layers: [],
+        state: "ready",
+        seal,
+      });
+      const record = await browser.request(`/documents/${document.id}/record`);
+      expect(record.json()).toMatchObject({
+        state: "ready",
+        sealed: seal !== null,
+      });
+    }
   });
 });
 
