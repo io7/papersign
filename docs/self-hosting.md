@@ -182,10 +182,12 @@ its tag, or download its `compose.yaml`) and run:
 
 ```sh
 docker compose pull
+docker compose stop web worker
 docker compose up -d
 ```
 
-The `migrate` step runs before the new web and worker containers start. Read
+Stopping both first keeps an old worker from finishing a job for the new web
+service. The `migrate` step runs before the new web and worker containers start. Read
 the release notes first. Going back to an older release after a migration is
 not supported; restore the backup instead.
 
