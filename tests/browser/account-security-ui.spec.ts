@@ -227,3 +227,66 @@ test("security settings can recover from a load error", async ({
   ).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
+
+test("a verification link opened in another account waits for the right one", async ({
+  page,
+}) => {
+  const link = "/account?verify=synthetic-token";
+  let signedInAs = "other";
+  const verifications: string[] = [];
+  await page.route("**/api/me", (route) =>
+    route.fulfill({
+      json: signedInAs
+        ? { user: { id: signedInAs, name: "Taylor Morgan", role: "user" } }
+        : { user: null },
+    }),
+  );
+  await page.route("**/api/auth/sign-out", (route) => {
+    signedInAs = "";
+    return route.fulfill({ json: { success: true } });
+  });
+  await page.route("**/api/auth/sign-in/email", (route) => {
+    signedInAs = "invited";
+    return route.fulfill({ json: { user: {} } });
+  });
+  await page.route("**/api/auth/verify-email?*", (route) => {
+    verifications.push(signedInAs);
+    return signedInAs === "invited"
+      ? route.fulfill({ json: { status: true, user: null } })
+      : route.fulfill({ status: 403, json: { message: "Not this account" } });
+  });
+  await page.goto(link);
+  await expect(page.getByRole("alert")).toContainText(
+    "You are signed in to another account.",
+  );
+  await expect(page.getByRole("alert")).toContainText("Sign out");
+  await expect(page).toHaveURL(new RegExp(`${link.replace("?", "\\?")}$`));
+  await capture(page, "verification-other-account");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(
+    page.getByText("Sign in to finish verifying your email address."),
+  ).toBeVisible();
+  await page.getByLabel("Email address").fill("taylor@example.invalid");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("Synthetic-pass-123!");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(/\/account\?verified=1$/);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(verifications).toEqual(["other", "invited"]);
+});
+
+for (const [status, address, message] of [
+  [401, /\/account$/, "The verification link is invalid or has expired."],
+  [503, /\/account\?verify=synthetic-token$/, "Try again in a moment."],
+] as const)
+  test(`a verification link that gets ${status} ${status === 401 ? "leaves" : "stays in"} the address bar`, async ({
+    page,
+  }) => {
+    await page.route("**/api/auth/verify-email?*", (route) =>
+      route.fulfill({ status, json: { message: "Try again in a moment." } }),
+    );
+    await page.goto("/account?verify=synthetic-token");
+    await expect(page.getByRole("alert")).toContainText(message);
+    await expect(page).toHaveURL(address);
+  });

@@ -45,16 +45,26 @@ async function load() {
 }
 const INVALID_LINK =
   "The verification link is invalid or has expired. Send a new link below.";
-/** Finishes a verification link that was opened before signing in. */
+const OTHER_ACCOUNT =
+  "You are signed in to another account. Sign out, then sign in with the email address this link was sent to. That finishes the verification.";
+/**
+ * Finishes a verification link that was opened before signing in. The token
+ * stays in the address until it is used up or turns out to be invalid, so that
+ * signing in to the right account, or a reload, can still finish it.
+ */
 async function finishVerification(token: string) {
-  await router.replace({ path: route.path, query: { verified: "1" } });
   try {
     await api(`/auth/verify-email?token=${encodeURIComponent(token)}`);
-    await refreshUser();
   } catch (e) {
-    const invalid = e instanceof ApiError && e.status === 401;
-    error.value = invalid ? INVALID_LINK : errorMessage(e);
+    const status = e instanceof ApiError ? e.status : undefined;
+    if (status === 401) {
+      error.value = INVALID_LINK;
+      await router.replace(route.path);
+    } else error.value = status === 403 ? OTHER_ACCOUNT : errorMessage(e);
+    return;
   }
+  await router.replace({ path: route.path, query: { verified: "1" } });
+  await refreshUser();
 }
 onMounted(async () => {
   try {
