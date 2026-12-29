@@ -295,6 +295,12 @@ address never receives a blank page. Pages other than sign-in and Documents,
 and the PDF libraries, load when first opened; an open tab that asks for code
 from an earlier release reloads that page once.
 
+A signing request can get 5 email codes an hour and 20 a day, with 5 tries for
+each code. One mailbox can get 20 codes an hour and 60 a day over all requests
+sent to it, and after 10 wrong codes in an hour or 20 in a day its email codes
+stop working until those are older. Letter case and a `+tag` in the address do
+not make it another mailbox. Signers with an authenticator can still use that.
+
 Files are private on disk. Ordinary account routes check ownership; signing links
 and verified mailbox sessions grant only their assigned access. A dedicated Admin route also permits
 read-only access to any uploaded original PDF and records that access in the

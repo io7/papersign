@@ -67,12 +67,12 @@ class Browser {
     return response;
   }
 }
-async function fixture() {
+async function fixture(address?: string) {
   const userId = randomUUID(),
     documentId = randomUUID(),
     invitationId = randomUUID(),
     token = randomBytes(32).toString("base64url"),
-    email = `${invitationId}@example.test`;
+    email = address ?? `${invitationId}@example.test`;
   const bytes = await samplePdf(),
     source = await storeFile(bytes, "pdf");
   files.add(source);
@@ -575,6 +575,140 @@ describe("Recipient mailbox proof and immutable acceptance", () => {
       (await browser.request(`/sign/${f.token}`, acceptance(f, reviewId)))
         .statusCode,
     ).toBe(404);
+  });
+});
+describe("Email codes are limited per mailbox, over all requests sent to it", () => {
+  const send = (f: Fixture, browser = new Browser()) =>
+    browser.request(`/sign/${f.token}/verification/send`, {
+      revision: f.revision,
+    });
+  const confirm = (f: Fixture, browser: Browser, code: string) =>
+    browser.request(`/sign/${f.token}/verification/confirm`, {
+      revision: f.revision,
+      code,
+    });
+  const wrongCode = (f: Fixture) =>
+    latestCode(f) === "000000" ? "000001" : "000000";
+  /** Codes that were sent earlier for this request, without any guesses. */
+  async function sentEarlier(f: Fixture, count: number, minutesAgo: number) {
+    const sentAt = new Date(Date.now() - minutesAgo * 60_000);
+    await db.insert(signerVerifications).values(
+      Array.from({ length: count }, () => ({
+        id: randomUUID(),
+        invitationId: f.invitationId,
+        documentId: f.documentId,
+        purpose: "sign",
+        revision: f.revision,
+        email: f.email,
+        secretHash: "0".repeat(64),
+        sentAt,
+        deliveredAt: sentAt,
+        expiresAt: sentAt,
+      })),
+    );
+  }
+
+  it("stops guessing after ten wrong codes in an hour, however the address is written", async () => {
+    const name = randomUUID();
+    const requests = [
+      await fixture(`${name}@example.test`),
+      await fixture(`${name.toUpperCase()}@example.test`),
+      await fixture(`${name}+contracts@example.test`),
+    ];
+    const browsers = requests.map(() => new Browser());
+    for (const [index, f] of requests.entries())
+      expect((await send(f, browsers[index])).statusCode).toBe(200);
+    for (const index of [0, 1])
+      for (let guess = 0; guess < 5; guess++)
+        expect(
+          (
+            await confirm(
+              requests[index],
+              browsers[index],
+              wrongCode(requests[index]),
+            )
+          ).statusCode,
+        ).toBe(400);
+    // Even the right code waits now, and a new one would not help.
+    const blocked = await confirm(
+      requests[2],
+      browsers[2],
+      latestCode(requests[2]),
+    );
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json().message).toContain("Too many wrong codes");
+    const another = await fixture(`${name}@example.test`);
+    expect((await send(another)).statusCode).toBe(429);
+    // Other mailboxes are not affected, and this one opens again.
+    expect((await send(await fixture())).statusCode).toBe(200);
+    await db
+      .update(signerVerifications)
+      .set({ sentAt: new Date(Date.now() - 61 * 60_000) })
+      .where(
+        inArray(
+          signerVerifications.invitationId,
+          requests.slice(0, 2).map((f) => f.invitationId),
+        ),
+      );
+    expect(
+      (await confirm(requests[2], browsers[2], latestCode(requests[2])))
+        .statusCode,
+    ).toBe(200);
+  });
+
+  it("counts guesses made in parallel on different documents one after another", async () => {
+    const email = `${randomUUID()}@example.test`;
+    const requests = await Promise.all(
+      Array.from({ length: 4 }, () => fixture(email)),
+    );
+    const browsers = requests.map(() => new Browser());
+    const codes: string[] = [];
+    for (const [index, f] of requests.entries()) {
+      expect((await send(f, browsers[index])).statusCode).toBe(200);
+      codes.push(wrongCode(f));
+    }
+    const answers = await Promise.all(
+      requests.flatMap((f, index) =>
+        Array.from({ length: 4 }, () =>
+          confirm(f, browsers[index], codes[index]),
+        ),
+      ),
+    );
+    const statuses = answers.map((answer) => answer.statusCode);
+    expect(statuses.filter((status) => status === 400)).toHaveLength(10);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(6);
+  });
+
+  it("sends at most 20 codes an hour and 60 a day to one mailbox", async () => {
+    const email = `${randomUUID()}@example.test`;
+    const earlier = await fixture(email);
+    // A stack of documents in one day does not reach the limit.
+    await sentEarlier(earlier, 40, 5 * 60);
+    await sentEarlier(earlier, 18, 30);
+    const requests = await Promise.all(
+      Array.from({ length: 4 }, () => fixture(email)),
+    );
+    const statuses = (await Promise.all(requests.map((f) => send(f)))).map(
+      (response) => response.statusCode,
+    );
+    expect(statuses.sort()).toEqual([200, 200, 429, 429]);
+    await db
+      .update(signerVerifications)
+      .set({ sentAt: new Date(Date.now() - 2 * 60 * 60_000) })
+      .where(eq(signerVerifications.email, email));
+    const next = await fixture(email);
+    expect((await send(next)).statusCode, "60 in the last day").toBe(429);
+    await db
+      .update(signerVerifications)
+      .set({ sentAt: new Date(Date.now() - 25 * 60 * 60_000) })
+      .where(eq(signerVerifications.invitationId, earlier.invitationId));
+    expect((await send(next)).statusCode).toBe(200);
+  });
+
+  it("does not count the right codes as guesses", async () => {
+    const email = `${randomUUID()}@example.test`;
+    for (let index = 0; index < 11; index++)
+      await verify(new Browser(), await fixture(email));
   });
 });
 describe("Account holders prove the invited address with their authenticator", () => {
