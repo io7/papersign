@@ -167,14 +167,89 @@ describe("Account verification and recovery", () => {
     });
     expect(existing.status).toBe(200);
     expect(existing.body.token).toBeNull();
-    const link = emailUrl(account.email, "Verify");
-    const verifier = new Browser();
-    expect((await verifier.request(link)).status).toBe(302);
+    const verified = await account.browser.request(
+      emailUrl(account.email, "Verify"),
+    );
+    expect(verified.status).toBe(302);
+    expect(verified.headers.get("location")).toBe(`${config.APP_URL}/account`);
     expect((await account.browser.session()).user.emailVerified).toBe(true);
-    expect(await verifier.session()).toBeNull();
     expect(() =>
       requireAccountVerification({ emailVerified: true }),
     ).not.toThrow();
+  });
+  it("leaves the address unverified until the link is opened in the account it was sent for", async () => {
+    // Anyone can register an address. Its owner receives the link, but does not
+    // know the password.
+    const account = await createAccount();
+    const other = await createAccount();
+    const link = emailUrl(account.email, "Verify");
+    const token = new URL(link).searchParams.get("token")!;
+    const verified = async () =>
+      (await account.browser.session()).user.emailVerified;
+    for (const visitor of [new Browser(), other.browser]) {
+      const opened = await visitor.request(link);
+      expect(opened.status).toBe(302);
+      expect(opened.headers.get("location")).toBe(
+        `${config.APP_URL}/account?verify=${encodeURIComponent(token)}`,
+      );
+      const direct = await visitor.request(`/verify-email?token=${token}`);
+      expect(direct.status).toBe(403);
+      expect(direct.body.message).toContain("Sign in to the account");
+      expect(await verified()).toBe(false);
+    }
+    expect((await other.browser.session()).user.emailVerified).toBe(false);
+    // What the account page does once the person has signed in.
+    const signedIn = new Browser();
+    await signedIn.request("/sign-in/email", {
+      email: account.email,
+      password,
+    });
+    const finished = await signedIn.request(`/verify-email?token=${token}`);
+    expect(finished.status).toBe(200);
+    expect(await verified()).toBe(true);
+  });
+  it("waits for the authenticator before it verifies the address", async () => {
+    const account = await createAccount();
+    await enroll(account.browser);
+    const link = emailUrl(account.email, "Verify");
+    const visitor = new Browser();
+    const started = await visitor.request("/sign-in/email", {
+      email: account.email,
+      password,
+    });
+    expect(started.body.twoFactorRedirect).toBe(true);
+    expect((await visitor.request(link)).headers.get("location")).toContain(
+      "/account?verify=",
+    );
+    expect((await account.browser.session()).user.emailVerified).toBe(false);
+  });
+  it("lets the mailbox owner take over an account that somebody else registered", async () => {
+    const account = await createAccount();
+    const link = emailUrl(account.email, "Verify");
+    const mailboxOwner = new Browser();
+    await mailboxOwner.request("/request-password-reset", {
+      email: account.email,
+      redirectTo: `${config.APP_URL}/reset-password`,
+    });
+    const reset = await mailboxOwner.request(emailUrl(account.email, "Reset"));
+    const nextPassword = `Owner-security-${randomUUID()}!`;
+    expect(
+      (
+        await mailboxOwner.request("/reset-password", {
+          token: new URL(reset.headers.get("location")!).searchParams.get(
+            "token",
+          ),
+          newPassword: nextPassword,
+        })
+      ).status,
+    ).toBe(200);
+    expect(await account.browser.session()).toBeNull();
+    await mailboxOwner.request("/sign-in/email", {
+      email: account.email,
+      password: nextPassword,
+    });
+    await mailboxOwner.request(link);
+    expect((await mailboxOwner.session()).user.emailVerified).toBe(true);
   });
   it("keeps an account name on one line, with the same answer for a known address", async () => {
     const account = await createAccount();

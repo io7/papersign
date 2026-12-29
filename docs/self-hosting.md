@@ -62,7 +62,8 @@ docker compose up -d
 ```
 
 1. Open http://localhost:3176 and register.
-2. Open http://localhost:8025, find the verification email and open its link.
+2. Open http://localhost:8025, find the verification email, open its link and
+   sign in.
 3. Make your account the first Admin:
    `docker compose exec web papersign bootstrap-admin --email you@example.com`
 4. Sign in again, open **Account security** and set up your authenticator.
