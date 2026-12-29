@@ -334,12 +334,14 @@ export async function registerDocumentLifecycleRoutes(
         ...(await reviewable(tx)),
         review: await retainedReview(tx, target),
       }));
+      const { document, layers } = start;
+      // Also for a review that was kept: the owner is about to sign, and the
+      // record that follows needs the original as it was uploaded.
+      await verifiedEvidenceFile(document.fileKey, document.sourceHash);
       let review = start.review;
       if (!review) {
         // No lock or database connection is held while the PDF is rendered, so
         // the document is checked again before its review is kept.
-        const { document, layers } = start;
-        await verifiedEvidenceFile(document.fileKey, document.sourceHash);
         const bytes = await renderPdf(document.fileKey, layers, false);
         review = await db.transaction(async (tx) => {
           await reviewable(tx);

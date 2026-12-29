@@ -9,6 +9,7 @@ import {
   vi,
 } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { and, eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 const pdf = vi.hoisted(() => ({
@@ -45,7 +46,7 @@ import {
   signerVerifications,
 } from "../server/schema.js";
 import { createSlots } from "../server/slots.js";
-import { sha256, storeFile } from "../server/storage.js";
+import { filePath, sha256, storeFile } from "../server/storage.js";
 import { samplePdf, signaturePng } from "./fixtures.js";
 import {
   Fixtures,
@@ -56,7 +57,8 @@ import {
 const fixtures = new Fixtures();
 let app: FastifyInstance,
   owner: Awaited<ReturnType<Fixtures["owner"]>>,
-  signatureId = "";
+  signatureId = "",
+  cases = 0;
 beforeAll(async () => {
   requireIsolatedDatabase();
   app = await buildApp();
@@ -76,7 +78,7 @@ beforeEach(() => {
   pdf.renders = 0;
   pdf.inspect = undefined;
   // Every case has its own rate-limit counts.
-  owner.browser.ip = `127.55.0.${1 + Math.floor(Math.random() * 250)}`;
+  owner.browser.ip = `127.55.0.${++cases}`;
 });
 afterEach(() => pdf.release());
 afterAll(async () => {
@@ -191,6 +193,15 @@ describe("Preparing a PDF for review", () => {
       opened.headers["x-papersign-review"],
     );
     expect(pdf.renders).toBe(2);
+  });
+
+  it("checks the stored original every time, also when a review is kept", async () => {
+    const draft = await signedDraft();
+    expect((await review(draft)).statusCode).toBe(200);
+    await writeFile(filePath(draft.fileKey), "%PDF-another original");
+    const refused = await review(draft);
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json().message).toContain("integrity check");
   });
 
   it("keeps nothing when the document changed during the render", async () => {
