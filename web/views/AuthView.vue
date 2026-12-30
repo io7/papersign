@@ -33,6 +33,12 @@ const title = computed(() =>
           ? "Create your account"
           : "Welcome back",
 );
+const verifiesEmail = computed(
+  () =>
+    route.path === "/login" &&
+    !secondFactor.value &&
+    String(route.query.next ?? "").startsWith("/account?verify="),
+);
 const description = computed(() =>
   secondFactor.value
     ? recovery.value
@@ -149,7 +155,7 @@ async function submit() {
     password.value = "";
     if (register.value) {
       notice.value = emailEnabled.value
-        ? "Check your inbox for a verification link, then sign in. If you already have an account, sign in or reset your password."
+        ? "Open the verification link in your inbox and sign in to finish. If you already have an account, sign in or reset your password."
         : "You can now sign in. Email delivery must be configured before you can verify your address and sign documents.";
       return;
     }
@@ -190,7 +196,10 @@ async function submit() {
     <div class="auth-form-area">
       <div class="auth-form">
         <h2 data-page-focus tabindex="-1">{{ title }}</h2>
-        <p class="muted">{{ description }}</p>
+        <p v-if="verifiesEmail" class="muted">
+          Sign in to finish verifying your email address.
+        </p>
+        <p v-else class="muted">{{ description }}</p>
         <form @submit.prevent="submit">
           <template v-if="secondFactor">
             <label class="field"

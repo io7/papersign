@@ -194,8 +194,10 @@ expires, tells the owner when it has expired, and emails a renewed link to its
 signer. An expired earlier request blocks later signers until the owner
 reissues or revokes it. Reissue replaces the old
 link. Revoking a request skips that person;
-the finished PDF includes only the people who signed. A changed document revision
-requires the recipient to review the updated PDF before signing.
+the finished PDF includes only the people who signed. The last open request can
+be revoked only when somebody has signed; otherwise cancel the signing request.
+A changed document revision requires the recipient to review the updated PDF
+before signing.
 
 Final acceptance automatically queues one immutable ordinary PDF. The final
 receipt fingerprints its portable evidence package; save it independently. The
@@ -286,11 +288,23 @@ Signatures: 20 active entries, PNG uploads under 2 MB. Each document may produce
 to 30 exports; identical revision/format/sealing-policy exports are reused. Drawing, PDF parsing,
 rendering and HTTP requests have input/resource/time limits.
 The API allows 180 requests a minute per client address, with stricter limits
-for sign-in, uploads, exports and email codes. Page files (the app shell,
-scripts, styles and icons) are not rate-limited, so a busy office behind one
-address never receives a blank page. Pages other than sign-in and Documents,
-and the PDF libraries, load when first opened; an open tab that asks for code
-from an earlier release reloads that page once.
+for sign-in, uploads, exports and email codes. Refused requests count too, for
+example one with a wrong API key. Page files (the app shell, scripts, styles and
+icons) are not rate-limited, so a busy office behind one address never receives a
+blank page. Pages other than sign-in and Documents, and the PDF libraries, load
+when first opened; an open tab that asks for code from an earlier release reloads
+that page once.
+
+The web service works on two PDFs at a time, for uploads and for the PDFs shown
+for review. Twelve more can wait, for at most 20 seconds each. After that it
+answers 503 and asks to try again in a moment. The worker prepares final PDFs
+separately, one at a time. An owner can ask for 15 reviews a minute.
+
+A signing request can get 5 email codes an hour and 20 a day, with 5 tries for
+each code. One mailbox can get 20 codes an hour and 60 a day over all requests
+sent to it, and after 10 wrong codes in an hour or 20 in a day its email codes
+stop working until those are older. Letter case and a `+tag` in the address do
+not make it another mailbox. Signers with an authenticator can still use that.
 
 Files are private on disk. Ordinary account routes check ownership; signing links
 and verified mailbox sessions grant only their assigned access. A dedicated Admin route also permits
@@ -298,7 +312,7 @@ read-only access to any uploaded original PDF and records that access in the
 administration audit. Removing a signature hides it from the library while
 retaining existing document/export references. Recipient signatures are separate
 immutable PNG copies. Signing locks
-the document; completed, wholly revoked or cancelled workflows can be exported.
+the document; completed or cancelled workflows can be exported.
 Expired pending links can be reissued or revoked by the owner.
 
 Export records serve as a durable outbox for pg-boss. A worker reconciles queued

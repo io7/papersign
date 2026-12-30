@@ -21,6 +21,7 @@ import {
   documents,
   user,
 } from "./schema.js";
+import { personName } from "./single-line.js";
 import { loadFile, seal, sha256, unseal } from "./storage.js";
 import type { CurrentUser, UserRole } from "../shared/admin-types.js";
 import type { DateStyle } from "../shared/place-date.js";
@@ -453,7 +454,7 @@ export async function registerAdminRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const body = z
         .object({
-          name: z.string().trim().min(1).max(100),
+          name: personName,
           email: z
             .email()
             .max(254)
@@ -605,7 +606,7 @@ export async function registerAdminRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const body = z
         .object({
-          name: z.string().trim().min(1).max(100).optional(),
+          name: personName.optional(),
           password: z.string().min(12).max(128).optional(),
         })
         .strict()

@@ -113,11 +113,15 @@ export interface SigningSummary {
 }
 export interface ExportInfo {
   id: string;
+  /** The version of the document that the PDF was made from. */
+  revision: number;
   state: string;
   rasterize: boolean;
   error: string | null;
   sealPolicyId?: string;
   seal?: CertificateSeal | null;
+  /** Whether the PDF shows a finished document that somebody signed. */
+  signed?: boolean;
 }
 export interface CertificateSeal {
   profile: "PAdES-B-LT";

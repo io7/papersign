@@ -41,12 +41,30 @@ test("verify email, enroll an Admin authenticator, sign in with MFA and recover 
     const mail = await waitForTestMail(email, "Verify");
     await page.goto(mail.text.match(/https?:\/\/\S+/)![0]);
     await expect(page).toHaveURL(/\/login\?/);
+    await expect(
+      page.getByText("Sign in to finish verifying your email address."),
+    ).toBeVisible();
+    // Opening the link is not enough; the account's password is needed too.
+    const isVerified = async () =>
+      (
+        await database.query(
+          'select email_verified from "user" where id = $1 and email = $2',
+          [fixtureId, email],
+        )
+      ).rows[0].email_verified;
+    expect(await isVerified()).toBe(false);
     await page.getByLabel("Email address").fill(email);
     await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Account security", exact: true }),
     ).toBeVisible();
+    await expect(page.getByRole("status")).toContainText(
+      "Your email address is verified.",
+    );
+    // The token does not stay in the address bar.
+    await expect(page).toHaveURL(`${base}/account?verified=1`);
+    expect(await isVerified()).toBe(true);
     await expect(page.locator(".verified-label").first()).toContainText(
       "Verified",
     );

@@ -26,7 +26,9 @@ import { requireAccountVerification } from "./account-security.js";
 import { renderPdf } from "./pdf.js";
 import { loadFile, seal, sha256 } from "./storage.js";
 import { accountStorageBytes } from "./storage-usage.js";
+import { hasAcceptance } from "./signed-state.js";
 import {
+  retainedReview,
   retainReview,
   recordAcceptance,
   ensureCanonicalExport,
@@ -40,6 +42,7 @@ import type { FrozenPlacement } from "../shared/types.js";
 
 type Document = typeof documents.$inferSelect;
 type Reader = Pick<typeof db, "select" | "query">;
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Dependencies = {
   actor(req: FastifyRequest): Promise<{
     id: string;
@@ -68,7 +71,7 @@ async function owned(id: string, owner: string, reader: Reader = db) {
 async function locked(
   id: string,
   owner: string,
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  tx: Transaction,
   revision: number,
 ) {
   await tx.execute(
@@ -81,7 +84,7 @@ async function locked(
 }
 
 export async function recordOwnerAcceptance(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  tx: Transaction,
   document: Document,
   actor: { id: string; name: string; email: string },
   reviewId: string,
@@ -305,35 +308,55 @@ export async function registerDocumentLifecycleRoutes(
       .where(eq(user.id, u.id));
     return { ok: true };
   });
-  app.post("/api/documents/:id/review", async (req) => {
-    const u = await deps.actor(req),
-      id = getId(req),
-      body = revisionBody.parse(req.body);
-    requireAccountVerification(u);
-    return db.transaction(async (tx) => {
-      const document = await locked(id, u.id, tx, body.revision);
-      if (document.status !== "draft" || document.deletedAt)
-        fail(409, "Only a draft can be finalized with your own signature.");
-      const layers = await deps.allLayers(document, tx);
-      if (!layers.some((layer) => layer.kind !== "text"))
-        fail(400, "Add your signature before reviewing the completed PDF.");
-      await verifiedEvidenceFile(document.fileKey, document.sourceHash);
-      const bytes = await renderPdf(document.fileKey, layers, false);
-      const review = await retainReview(tx, {
+  app.post(
+    "/api/documents/:id/review",
+    { config: { rateLimit: { max: 15, timeWindow: "1 minute" } } },
+    async (req) => {
+      const u = await deps.actor(req),
+        id = getId(req),
+        body = revisionBody.parse(req.body);
+      requireAccountVerification(u);
+      const target = {
         documentId: id,
         actor: `owner:${u.id}`,
-        revision: document.revision,
-        bytes,
-      });
+        revision: body.revision,
+      };
+      const reviewable = async (tx: Transaction) => {
+        const document = await locked(id, u.id, tx, body.revision);
+        if (document.status !== "draft" || document.deletedAt)
+          fail(409, "Only a draft can be finalized with your own signature.");
+        const layers = await deps.allLayers(document, tx);
+        if (!layers.some((layer) => layer.kind !== "text"))
+          fail(400, "Add your signature before reviewing the completed PDF.");
+        return { document, layers };
+      };
+      const start = await db.transaction(async (tx) => ({
+        ...(await reviewable(tx)),
+        review: await retainedReview(tx, target),
+      }));
+      const { document, layers } = start;
+      // Also for a review that was kept: the owner is about to sign, and the
+      // record that follows needs the original as it was uploaded.
+      await verifiedEvidenceFile(document.fileKey, document.sourceHash);
+      let review = start.review;
+      if (!review) {
+        // No lock or database connection is held while the PDF is rendered, so
+        // the document is checked again before its review is kept.
+        const bytes = await renderPdf(document.fileKey, layers, false);
+        review = await db.transaction(async (tx) => {
+          await reviewable(tx);
+          return retainReview(tx, { ...target, bytes });
+        });
+      }
       return {
         reviewId: review.id,
         sha256: review.sha256,
-        revision: document.revision,
+        revision: body.revision,
         consent: SIGNING_CONSENT,
         pdfUrl: `/api/documents/${id}/reviews/${review.id}/pdf`,
       };
-    });
-  });
+    },
+  );
   app.get("/api/documents/:id/reviews/:reviewId/pdf", async (req, reply) => {
     const u = await deps.actor(req),
       id = getId(req);
@@ -441,9 +464,11 @@ export async function registerDocumentLifecycleRoutes(
       };
     if (record.state !== "ready")
       return { state: record.state, error: record.error };
+    const sealed = Boolean(record.seal);
     if (!record.evidenceComplete)
       return {
         state: "ready",
+        sealed,
         evidenceComplete: false,
         message:
           "This request includes signatures added before PaperSign preserved signing evidence. The final PDF is available, but a complete signing record cannot be created for those earlier signatures.",
@@ -451,6 +476,7 @@ export async function registerDocumentLifecycleRoutes(
     const evidence = await completedEvidence(document.id);
     return {
       state: "ready",
+      sealed,
       evidenceComplete: true,
       receipt: evidence.receipt,
       timestamp: evidence.timestamp,
@@ -518,13 +544,7 @@ export async function registerDocumentLifecycleRoutes(
         })
         .where(eq(documents.id, id))
         .returning();
-      const acceptance = await tx.query.evidenceRecords.findFirst({
-        where: and(
-          eq(evidenceRecords.documentId, id),
-          eq(evidenceRecords.kind, "acceptance"),
-        ),
-      });
-      if (acceptance)
+      if (await hasAcceptance(id, tx))
         await ensureCanonicalExport(tx, {
           documentId: id,
           revision: updated.revision,

@@ -6,7 +6,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { and, eq, gte, isNull, sql } from "drizzle-orm";
+import { and, eq, gte, isNull, sql, type SQLWrapper } from "drizzle-orm";
 import { fromNodeHeaders } from "better-auth/node";
 import { symmetricDecrypt } from "better-auth/crypto";
 import { auth } from "./auth.js";
@@ -45,6 +45,16 @@ export type SignerAuthentication = {
 const CODE_TTL = 10 * 60_000;
 const GRANT_TTL = 30 * 60_000;
 const MAX_ATTEMPTS = 5;
+// Email codes for one request.
+const CODES_PER_REQUEST = { hour: 5, day: 20 };
+// Email codes and wrong codes for one mailbox, over all requests sent to it.
+// Without these, every further request would give five more guesses per code.
+// They leave room for someone who signs a stack of documents in one day: each
+// needs one code, or two with its signing record.
+const CODES_PER_MAILBOX = { hour: 20, day: 60 };
+const WRONG_CODES_PER_MAILBOX = { hour: 10, day: 20 };
+const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
 // Failed authenticator codes allowed per hour, for one request and for one
 // account across all requests sent to it.
 const AUTHENTICATOR_FAILURES_PER_REQUEST = 5;
@@ -132,6 +142,51 @@ async function lockContext(
   if (context.purpose === "record" && invitation.state !== "signed")
     fail(403, "Only a participant who signed can access this signing record.");
 }
+/**
+ * One mailbox, however the address was typed: letter case and a "+tag" do not
+ * change where mail arrives. Only for counting; a proof keeps its own address.
+ */
+const mailboxOf = (address: SQLWrapper | string) =>
+  sql`regexp_replace(lower(${address}), '[+][^@]*@', '@')`;
+/**
+ * What this mailbox used up in the last hour and day. Holds a lock on the
+ * mailbox until the transaction ends, so that requests in parallel, also for
+ * different documents, are counted one after another. Call it after
+ * lockContext: always the document first, then the mailbox.
+ */
+async function lockMailboxUsage(tx: VerificationDb, email: string, now: Date) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended('papersign:mailbox:' || ${mailboxOf(email)}, 0))`,
+  );
+  // The right code also counts as an attempt; it is the one that verified.
+  const wrong = sql`${signerVerifications.attempts} - (${signerVerifications.verifiedAt} is not null)::int`;
+  const lastHour = sql`${signerVerifications.sentAt} > ${new Date(now.getTime() - HOUR)}`;
+  const [usage] = await tx
+    .select({
+      codesHour: sql<number>`count(*) filter (where ${lastHour})::int`,
+      codesDay: sql<number>`count(*)::int`,
+      wrongHour: sql<number>`coalesce(sum(${wrong}) filter (where ${lastHour}), 0)::int`,
+      wrongDay: sql<number>`coalesce(sum(${wrong}), 0)::int`,
+    })
+    .from(signerVerifications)
+    .where(
+      and(
+        eq(signerVerifications.method, "email-one-time-code"),
+        gte(signerVerifications.sentAt, new Date(now.getTime() - DAY)),
+        sql`${mailboxOf(signerVerifications.email)} = ${mailboxOf(email)}`,
+      ),
+    );
+  return {
+    codesUsedUp:
+      usage.codesHour >= CODES_PER_MAILBOX.hour ||
+      usage.codesDay >= CODES_PER_MAILBOX.day,
+    guessesUsedUp:
+      usage.wrongHour >= WRONG_CODES_PER_MAILBOX.hour ||
+      usage.wrongDay >= WRONG_CODES_PER_MAILBOX.day,
+  };
+}
+const TOO_MANY_WRONG_CODES =
+  "Too many wrong codes were entered for this email address. Try again later.";
 async function browserChallenge(
   req: FastifyRequest,
   context: VerificationContext,
@@ -270,7 +325,7 @@ export async function sendVerificationCode(
     now = new Date();
   await db.transaction(async (tx) => {
     await lockContext(tx, context);
-    // The document lock makes these mailbox-wide limits hold across browsers,
+    // The document lock makes the limits for this request hold across browsers,
     // processes and concurrent requests. Failed deliveries also count.
     const recent = await tx
       .select({
@@ -282,10 +337,7 @@ export async function sendVerificationCode(
         and(
           eq(signerVerifications.invitationId, context.invitationId),
           eq(signerVerifications.method, "email-one-time-code"),
-          gte(
-            signerVerifications.sentAt,
-            new Date(now.getTime() - 24 * 60 * 60_000),
-          ),
+          gte(signerVerifications.sentAt, new Date(now.getTime() - DAY)),
         ),
       );
     if (
@@ -296,12 +348,16 @@ export async function sendVerificationCode(
       )
     )
       fail(429, "Wait a minute before requesting another email code.");
+    const mailbox = await lockMailboxUsage(tx, context.email, now);
     if (
-      recent.length >= 20 ||
-      recent.filter((row) => row.sentAt.getTime() > now.getTime() - 60 * 60_000)
-        .length >= 5
+      mailbox.codesUsedUp ||
+      recent.length >= CODES_PER_REQUEST.day ||
+      recent.filter((row) => row.sentAt.getTime() > now.getTime() - HOUR)
+        .length >= CODES_PER_REQUEST.hour
     )
       fail(429, "Too many email codes were requested. Try again later.");
+    // A new code could not be used either.
+    if (mailbox.guessesUsedUp) fail(429, TOO_MANY_WRONG_CODES);
     const previous = await browserChallenge(req, context, tx);
     if (previous && !previous.consumedAt)
       await tx
@@ -374,7 +430,9 @@ export async function confirmVerificationCode(
       row.expiresAt <= now ||
       row.attempts >= MAX_ATTEMPTS
     )
-      return false;
+      return "rejected" as const;
+    if ((await lockMailboxUsage(tx, context.email, now)).guessesUsedUp)
+      return "limited" as const;
     const matches =
       /^\d{6}$/.test(code) &&
       equalDigest(row.codeHash, codeDigest(row.id, code));
@@ -396,10 +454,11 @@ export async function confirmVerificationCode(
             },
       )
       .where(eq(signerVerifications.id, row.id));
-    return matches;
+    return matches ? ("verified" as const) : ("rejected" as const);
   });
   // Throw after committing, so failed attempts cannot roll themselves back.
-  if (!result)
+  if (result === "limited") fail(429, TOO_MANY_WRONG_CODES);
+  if (result === "rejected")
     fail(
       400,
       "That code is incorrect, expired or already used. Request a new code if needed.",

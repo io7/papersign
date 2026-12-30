@@ -17,7 +17,9 @@ const workspace = computed(() => !route.meta.public);
 async function logout() {
   await api("/auth/sign-out", { method: "POST", body: "{}" });
   currentUser.value = null;
-  await router.push("/login");
+  // A verification link that waits for another account finishes after sign-in.
+  const next = route.query.verify ? route.fullPath : undefined;
+  await router.push({ path: "/login", query: { next } });
 }
 </script>
 <template>

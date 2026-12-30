@@ -8,6 +8,12 @@ import {
   verifyEvidenceManifest,
 } from "./evidence-core.js";
 import {
+  authenticationLine,
+  evidenceReport,
+  lineControls,
+  visibleLine,
+} from "./evidence-report.js";
+import {
   verifyManifestSignature,
   verifyManifestSignatureWithTools,
 } from "./evidence-signature-core.js";
@@ -23,6 +29,7 @@ async function verifyDirectoryWithTools(
     canonicalJson: typeof canonicalJson;
     createReceipt: typeof createReceipt;
     evidenceHash: typeof evidenceHash;
+    evidenceReport: typeof evidenceReport;
     verifyEvidenceManifest: typeof verifyEvidenceManifest;
     verifyManifestSignature: typeof verifyManifestSignature;
   },
@@ -40,6 +47,7 @@ async function verifyDirectoryWithTools(
     canonicalJson,
     createReceipt,
     evidenceHash,
+    evidenceReport,
     verifyEvidenceManifest,
     verifyManifestSignature,
   } = tools;
@@ -80,12 +88,14 @@ async function verifyDirectoryWithTools(
     if (bytes.length !== file.size || evidenceHash(bytes) !== file.sha256)
       throw new Error(`Evidence file changed: ${file.name}`);
   }
-  let signatureText: string | undefined;
-  try {
-    signatureText = await readFile(resolve(root, "signature.json"), "utf8");
-  } catch (error) {
-    if ((error as { code?: string }).code !== "ENOENT") throw error;
-  }
+  const optional = async (name: string) => {
+    try {
+      return await readFile(resolve(root, name), "utf8");
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOENT") throw error;
+    }
+  };
+  const signatureText = await optional("signature.json");
   if (expectedSigningKeyId !== undefined && signatureText === undefined)
     throw new Error(
       "This package has no post-quantum manifest signature to check against the supplied signing key id.",
@@ -101,11 +111,25 @@ async function verifyDirectoryWithTools(
           },
           expectedSigningKeyId,
         );
+  // People read the report, so it has to say what the manifest says. Packages
+  // from before both marks, in the report and in the finalization, have another
+  // text; for those the result says that the report was not checked.
+  const report = await optional("report.txt");
+  const rebuilt = evidenceReport(manifest, receipt, signature);
+  const heading = rebuilt.split("\n", 2).join("\n") + "\n";
+  const reportChecked =
+    manifest.records.at(-1)?.body.verifiableReport === true ||
+    Boolean(report?.startsWith(heading));
+  if (reportChecked && report !== rebuilt)
+    throw new Error(
+      "report.txt does not say what manifest.json says. It was changed, or a different PaperSign release made it.",
+    );
   return {
     receipt,
     filesVerified: manifest.files.length,
     outcome: manifest.outcome,
     signature,
+    reportChecked,
     independentlyMatched: Boolean(expectedReceipt || expectedAcceptance),
     anchorScope: expectedReceipt
       ? "complete-record"
@@ -131,6 +155,7 @@ export function verifyEvidenceDirectory(
       canonicalJson,
       createReceipt,
       evidenceHash,
+      evidenceReport,
       verifyEvidenceManifest,
       verifyManifestSignature,
     },
@@ -155,14 +180,19 @@ ${hashEvidenceRecord.toString()}
 ${createReceipt.toString()}
 ${verifyEvidenceManifest.toString()}
 ${verifyManifestSignatureWithTools.toString()}
+const lineControls = ${lineControls};
+${visibleLine.toString()}
+${authenticationLine.toString()}
+${evidenceReport.toString()}
 ${verifyDirectoryWithTools.toString()}
 const verifyManifestSignature = (signed, expected, keyId) => verifyManifestSignatureWithTools({ createHash, createPublicKey, verify, canonicalJson }, signed, expected, keyId);
-const verifyEvidenceDirectory = (directory, receipt, acceptance, signingKeyId) => verifyDirectoryWithTools({ readFile, lstat, realpath, resolve, sep, canonicalJson, createReceipt, evidenceHash, verifyEvidenceManifest, verifyManifestSignature }, directory, receipt, acceptance, signingKeyId);
+const verifyEvidenceDirectory = (directory, receipt, acceptance, signingKeyId) => verifyDirectoryWithTools({ readFile, lstat, realpath, resolve, sep, canonicalJson, createReceipt, evidenceHash, evidenceReport, verifyEvidenceManifest, verifyManifestSignature }, directory, receipt, acceptance, signingKeyId);
 const args = process.argv.slice(2);
 const option = name => { const index = args.indexOf(name); if (index < 0) return undefined; if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error('Missing value for ' + name); return args[index + 1]; };
 try {
   const result = await verifyEvidenceDirectory(args[0] && !args[0].startsWith('--') ? args[0] : '.', option('--receipt'), option('--acceptance'), option('--signing-key-id'));
   console.log('All ' + result.filesVerified + ' files, consent records and document bindings passed. Outcome: ' + result.outcome + '.');
+  console.log(result.reportChecked ? 'report.txt says what the manifest says.' : 'report.txt was not checked: this package is from before PaperSign could compare it. Rely on manifest.json.');
   console.log('Receipt fingerprint: ' + result.receipt.manifestSha256);
   console.log(result.anchorScope === 'complete-record' ? 'The supplied independent receipt fingerprint matches the complete record.' : result.anchorScope === 'acceptance-only' ? 'The supplied acceptance fingerprint matches that acceptance; it does not anchor the later final PDF.' : 'No independent fingerprint supplied. These checks establish internal consistency only, not signer identity, operator authenticity or trusted time.');
   if (result.signature) {

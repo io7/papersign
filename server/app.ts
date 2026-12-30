@@ -7,7 +7,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { randomUUID, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
-import { eq, and, isNull, desc, inArray, sql } from "drizzle-orm";
+import { eq, and, isNull, desc, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { sendSecurityMail } from "./mail.js";
 import { reportError } from "./alerts.js";
@@ -48,6 +48,13 @@ import {
 import { assertStorageBudget, assertExportBudget } from "./storage-usage.js";
 import { registerRecipientRecordRoutes } from "./recipient-records.js";
 import {
+  hasAcceptance,
+  isSignedExport,
+  maySeal,
+  sealPolicyFor,
+  signedByAnyone,
+} from "./signed-state.js";
+import {
   authenticateApiKey,
   recordApiKeyRequest,
   registerApiKeyRoutes,
@@ -71,6 +78,7 @@ import {
   type PlaceDateSettings,
 } from "../shared/place-date.js";
 import { signingSummaries, type SummaryRequest } from "./signing-summary.js";
+import { personName, singleLineText } from "./single-line.js";
 import { SIGNING_LINK_MS, signingLinkText } from "./signing-link.js";
 import { SIGNING_CONSENT } from "../shared/signing-consent.js";
 import {
@@ -85,6 +93,7 @@ import {
   type VerificationContext,
 } from "./signer-verification.js";
 import {
+  retainedReview,
   retainReview,
   recordAcceptance,
   recordDecline,
@@ -301,6 +310,13 @@ async function freeze(
         ),
     };
   });
+}
+/**
+ * Whether the request reached an API route. The matched route decides, never
+ * the raw address: that can spell the same route in another way (/%61pi/).
+ */
+function isApiRequest(req: FastifyRequest) {
+  return req.routeOptions.url?.startsWith("/api/") ?? false;
 }
 type InvitationRow = typeof invitations.$inferSelect;
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -538,14 +554,22 @@ async function startTurns(
 /**
  * After a request was signed, revoked or left out, moves the document to its
  * next revision. When no request holds the queue any more, the document is
- * completed, and if anyone signed, its final PDF and record are queued.
+ * completed and its final PDF and record are queued. A document that nobody
+ * signed is never completed: the caller's change is refused and rolled back.
+ *
+ * `signed` decides what counts as signed. That is a consent record, because the
+ * final PDF and record need one. Only a revocation also accepts a signature from
+ * before consent was recorded; such a document is completed without them.
  */
 async function finishOrContinue(
   tx: Transaction,
   document: typeof documents.$inferSelect,
   recipients: InvitationRow[],
+  signed: typeof hasAcceptance = hasAcceptance,
 ) {
   const finished = !recipients.some(holdsQueue);
+  if (finished && !(await signed(document.id, tx)))
+    fail(409, "Nobody else is left to sign. Cancel the document instead.");
   await tx
     .update(documents)
     .set({
@@ -555,13 +579,7 @@ async function finishOrContinue(
     })
     .where(eq(documents.id, document.id));
   if (!finished) return;
-  const acceptance = await tx.query.evidenceRecords.findFirst({
-    where: and(
-      eq(evidenceRecords.documentId, document.id),
-      eq(evidenceRecords.kind, "acceptance"),
-    ),
-  });
-  if (acceptance)
+  if (await hasAcceptance(document.id, tx))
     await ensureCanonicalExport(tx, {
       documentId: document.id,
       revision: document.revision + 1,
@@ -747,18 +765,22 @@ export async function buildApp() {
     timeWindow: "1 minute",
     // Only the API is limited. Page files are static, and counting them let a
     // busy office behind one address receive a blank page.
-    allowList: (req) => !req.url.startsWith("/api/"),
+    allowList: (req) => !isApiRequest(req),
   });
   app.decorateRequest("apiKey", null);
   app.addHook("onRequest", async (req, reply) => {
-    if (req.url.startsWith("/api/"))
-      reply.header("Cache-Control", "private, no-store");
+    if (isApiRequest(req)) reply.header("Cache-Control", "private, no-store");
+  });
+  // The rate limiter is an onRequest hook of each route. These checks wait for
+  // the next step, so that a refused key or request has been counted.
+  app.addHook("preParsing", async (req) => {
     // A bearer key is never attached by a browser on its own, so key requests
-    // skip the cross-site checks below. Invalid keys are refused here.
-    if (await authenticateApiKey(req)) return;
+    // skip the cross-site checks below. Invalid keys are refused here. Page
+    // files are not limited, so they do not look at keys at all.
+    if (isApiRequest(req) && (await authenticateApiKey(req))) return;
     if (
       !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
-      !req.url.startsWith("/api/auth/")
+      !req.routeOptions.url?.startsWith("/api/auth/")
     ) {
       if (
         req.headers.origin !== config.APP_URL ||
@@ -1059,7 +1081,7 @@ export async function buildApp() {
       const fileKey = await storeFile(bytes, "pdf");
       try {
         const pages = await inspectPdf(fileKey).catch((error) =>
-          fail(400, error.message),
+          fail(error.statusCode ?? 400, error.message),
         );
         const filename =
           upload!.filename
@@ -1196,12 +1218,23 @@ export async function buildApp() {
             409,
             "Review and sign this document before preparing its completed download.",
           );
+        const target = { documentId: id, revision: document.revision };
+        const sealPolicyId = await sealPolicyFor(target, tx);
+        // An unfinished export may have been queued with a seal policy that it
+        // must not get. The worker drops that policy, so it will do as well. A
+        // finished one has its seal already.
+        const sameSeal = (await maySeal(target, tx))
+          ? eq(exportsTable.sealPolicyId, sealPolicyId)
+          : or(
+              eq(exportsTable.sealPolicyId, sealPolicyId),
+              inArray(exportsTable.state, ["queued", "working"]),
+            );
         const existing = await tx.query.exportsTable.findFirst({
           where: and(
             eq(exportsTable.documentId, id),
             eq(exportsTable.revision, document.revision),
             eq(exportsTable.rasterize, body.rasterize),
-            eq(exportsTable.sealPolicyId, config.SEAL_POLICY_ID ?? ""),
+            sameSeal,
             inArray(exportsTable.state, ["queued", "working", "ready"]),
           ),
           orderBy: desc(exportsTable.createdAt),
@@ -1247,7 +1280,7 @@ export async function buildApp() {
               documentId: id,
               revision: document.revision,
               rasterize: body.rasterize,
-              sealPolicyId: config.SEAL_POLICY_ID ?? "",
+              sealPolicyId,
               originalKey: document.fileKey,
               layers,
               sourceFiles,
@@ -1275,6 +1308,7 @@ export async function buildApp() {
           });
       return reply.status(202).send({
         id: record.id,
+        revision: record.revision,
         state: record.state,
         rasterize: record.rasterize,
         sealPolicyId: record.sealPolicyId,
@@ -1292,11 +1326,13 @@ export async function buildApp() {
     await ownerDoc(record!.documentId, u.id);
     return {
       id: record!.id,
+      revision: record!.revision,
       state: record!.state,
       rasterize: record!.rasterize,
       error: record!.error,
       sealPolicyId: record!.sealPolicyId,
       seal: record!.seal,
+      signed: await isSignedExport(record!),
     };
   });
   app.get("/api/exports/:id/download", async (req, reply) => {
@@ -1308,10 +1344,16 @@ export async function buildApp() {
     const doc = await ownerDoc(record!.documentId, u.id);
     if (record!.state !== "ready" || !record!.fileKey)
       fail(409, "This PDF is still being prepared.");
+    const signed = await isSignedExport(record!);
+    const name =
+      doc.name.replace(/\.pdf$/i, "") +
+      (signed ? "-signed" : "") +
+      (record!.rasterize ? "-rasterized" : "") +
+      ".pdf";
     return reply
       .header(
         "Content-Disposition",
-        `attachment; filename="signed.pdf"; filename*=UTF-8''${encodeURIComponent(doc.name.replace(/\.pdf$/i, "") + "-signed" + (record!.rasterize ? "-rasterized" : "") + ".pdf")}`,
+        `attachment; filename="${signed ? "signed" : "document"}.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`,
       )
       .type("application/pdf")
       .send(await verifiedEvidenceFile(record!.fileKey!, record!.sha256!));
@@ -1332,7 +1374,7 @@ export async function buildApp() {
         recipients: z
           .array(
             z.object({
-              name: z.string().trim().min(1).max(100),
+              name: personName,
               email: z.string().trim().email().max(254),
               field: fieldSchema,
               textFields: z.array(recipientTextFieldSchema).max(10).default([]),
@@ -1527,12 +1569,9 @@ export async function buildApp() {
           )
           .returning();
         if (!revoked) fail(409, "Only a pending signing link can be revoked.");
-        const remaining = await tx
-          .select()
-          .from(invitations)
-          .where(eq(invitations.documentId, id));
+        const remaining = await documentInvitations(id, tx);
         due = await startTurns(tx, id, u.id, newTurns(before, remaining));
-        await finishOrContinue(tx, currentDocument, remaining);
+        await finishOrContinue(tx, currentDocument, remaining, signedByAnyone);
         await tx.insert(audit).values({
           id: randomUUID(),
           documentId: id,
@@ -1575,17 +1614,6 @@ export async function buildApp() {
         if (!skipped)
           fail(409, "Only a signer who declined can be left out this way.");
         const remaining = await documentInvitations(id, tx);
-        const signedByAnyone = await tx.query.evidenceRecords.findFirst({
-          where: and(
-            eq(evidenceRecords.documentId, id),
-            eq(evidenceRecords.kind, "acceptance"),
-          ),
-        });
-        if (!remaining.some(holdsQueue) && !signedByAnyone)
-          fail(
-            409,
-            "Nobody else is left to sign. Cancel the document instead.",
-          );
         due = await startTurns(tx, id, u.id, newTurns(before, remaining));
         await finishOrContinue(tx, currentDocument, remaining);
         await tx.insert(audit).values({
@@ -1890,7 +1918,12 @@ export async function buildApp() {
         .object({ revision: z.coerce.number().int().positive() })
         .parse(req.query);
       const initial = await recipient(req);
-      const review = await db.transaction(async (tx) => {
+      const target = {
+        documentId: initial.document.id,
+        actor: initial.invitation.id,
+        revision,
+      };
+      const reviewable = async (tx: Transaction) => {
         await tx.execute(
           sql`select id from document where id = ${initial.document.id} for update`,
         );
@@ -1911,15 +1944,25 @@ export async function buildApp() {
         const layers = recipients
           .filter((r) => r.state === "signed")
           .flatMap(signedLayers);
-        return retainReview(tx, {
-          documentId: document.id,
-          actor: invitation.id,
-          revision,
-          bytes: layers.length
-            ? await renderPdf(document.previewKey!, layers, false)
-            : await loadFile(document.previewKey!),
+        return { document, layers };
+      };
+      const start = await db.transaction(async (tx) => ({
+        ...(await reviewable(tx)),
+        review: await retainedReview(tx, target),
+      }));
+      let review = start.review;
+      if (!review) {
+        // No lock or database connection is held while the PDF is rendered, so
+        // the request is checked again before its review is kept.
+        const previewKey = start.document.previewKey!;
+        const bytes = start.layers.length
+          ? await renderPdf(previewKey, start.layers, false)
+          : await loadFile(previewKey);
+        review = await db.transaction(async (tx) => {
+          await reviewable(tx);
+          return retainReview(tx, { ...target, bytes });
         });
-      });
+      }
       return reply
         .type("application/pdf")
         .header("X-PaperSign-Review", review.id)
@@ -1936,7 +1979,7 @@ export async function buildApp() {
         fail(409, "This document is no longer available for signing.");
       const body = z
         .object({
-          name: z.string().trim().min(1).max(100),
+          name: personName,
           consent: z.literal(true),
           consentVersion: z.literal(SIGNING_CONSENT.version),
           reviewId: idSchema,
@@ -2139,7 +2182,7 @@ export async function buildApp() {
         .object({
           reviewId: idSchema,
           revision: z.number().int().positive(),
-          reason: z.string().trim().max(500).optional(),
+          reason: singleLineText(500).optional(),
         })
         .parse(req.body);
       const reason = body.reason || null;
@@ -2234,15 +2277,18 @@ export async function buildApp() {
       .where(eq(audit.documentId, document.id))
       .orderBy(audit.createdAt);
   });
+  // An address under /api/ that no other route has. As a route of its own it
+  // follows the same rules as the rest of the API.
+  app.all("/api/*", async (_req, reply) =>
+    reply.status(404).send({ message: "Not found." }),
+  );
   if (existsSync(resolve("dist/index.html"))) {
     await app.register(fastifyStatic, {
       root: resolve("dist"),
       wildcard: false,
     });
-    app.setNotFoundHandler((req, reply) =>
-      req.url.startsWith("/api/")
-        ? reply.status(404).send({ message: "Not found." })
-        : reply.header("Cache-Control", "no-cache").sendFile("index.html"),
+    app.setNotFoundHandler((_req, reply) =>
+      reply.header("Cache-Control", "no-cache").sendFile("index.html"),
     );
   }
   return app;

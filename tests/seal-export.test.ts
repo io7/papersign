@@ -11,6 +11,8 @@ import { PDFDocument } from "pdf-lib";
 import { config } from "../server/config.js";
 import { readSealPolicy } from "../server/sealing/configuration.js";
 import { sealPdf } from "../server/sealing/seal.js";
+import { SIGNING_CONSENT } from "../shared/signing-consent.js";
+import { signaturePng } from "./fixtures.js";
 import type { SealOptions, SealPolicy } from "../server/sealing/types.js";
 import {
   createSealPkiFixture,
@@ -41,7 +43,8 @@ describe.skipIf(!integration)(
     let web: ChildProcess | undefined;
     let worker: ChildProcess | undefined;
     let cookie = "";
-    let fixtureUserId = "";
+    let signatureId = "";
+    // The document most cases use: completed, with the owner's own signature.
     let doc: { id: string; revision: number };
     let policy: SealPolicy;
     let policyId = "";
@@ -147,11 +150,75 @@ describe.skipIf(!integration)(
       throw new Error("Isolated API failed to start");
     }
 
-    async function prepare(rasterize = false) {
-      const response = await request(`/documents/${doc.id}/exports`, "POST", {
-        rasterize,
-        revision: doc.revision,
+    async function uploadDraft(): Promise<{ id: string; revision: number }> {
+      const pdf = await PDFDocument.create();
+      pdf
+        .addPage([300, 400])
+        .drawText("Isolated certificate export agreement", {
+          x: 20,
+          y: 350,
+          size: 12,
+        });
+      const body = new FormData();
+      body.append(
+        "file",
+        new Blob([await pdf.save()], { type: "application/pdf" }),
+        "certificate-fixture.pdf",
+      );
+      const uploaded = await request("/documents", "POST", body);
+      expect(uploaded.status, await uploaded.clone().text()).toBe(201);
+      return uploaded.json();
+    }
+
+    /** Signs a new document as its owner; that queues the canonical export. */
+    async function completeDocument() {
+      const draft = await uploadDraft();
+      const placed = await request(`/documents/${draft.id}/placements`, "PUT", {
+        revision: draft.revision,
+        placements: [
+          {
+            id: randomUUID(),
+            signatureId,
+            pageIndex: 0,
+            x: 0.1,
+            y: 0.5,
+            width: 0.4,
+            height: 0.1,
+          },
+        ],
       });
+      expect(placed.status, await placed.clone().text()).toBe(200);
+      const { revision } = await placed.json();
+      const review = await request(`/documents/${draft.id}/review`, "POST", {
+        revision,
+      });
+      expect(review.status, await review.clone().text()).toBe(200);
+      const finalized = await request(
+        `/documents/${draft.id}/finalize`,
+        "POST",
+        {
+          revision,
+          reviewId: (await review.json()).reviewId,
+          consent: true,
+          consentVersion: SIGNING_CONSENT.version,
+        },
+      );
+      expect(finalized.status, await finalized.clone().text()).toBe(202);
+      return finalized.json() as Promise<{
+        document: { id: string; revision: number };
+        exportId: string;
+      }>;
+    }
+
+    async function prepare(rasterize = false, target = doc) {
+      const response = await request(
+        `/documents/${target.id}/exports`,
+        "POST",
+        {
+          rasterize,
+          revision: target.revision,
+        },
+      );
       expect(response.status, await response.clone().text()).toBe(202);
       return response.json() as Promise<{ id: string }>;
     }
@@ -160,7 +227,8 @@ describe.skipIf(!integration)(
       id: string,
       expected: "ready" | "failed" = "ready",
     ) {
-      for (let attempt = 0; attempt < 250; attempt++) {
+      // Slow enough for the whole suite to stay within the API's rate limit.
+      for (let attempt = 0; attempt < 75; attempt++) {
         const response = await request(`/exports/${id}`);
         expect(response.status).toBe(200);
         const result = await response.json();
@@ -168,7 +236,7 @@ describe.skipIf(!integration)(
           expect(result.state, JSON.stringify(result)).toBe(expected);
           return result;
         }
-        await pause(100);
+        await pause(400);
       }
       throw new Error("Isolated certificate export did not finish");
     }
@@ -177,6 +245,14 @@ describe.skipIf(!integration)(
       const response = await request(`/exports/${id}/download`);
       expect(response.status).toBe(200);
       return Buffer.from(await response.arrayBuffer());
+    }
+
+    async function auditEvents(documentId: string) {
+      const events = await client.query(
+        `select event, details->>'sealPolicyId' as "sealPolicyId" from audit_event where document_id = $1`,
+        [documentId],
+      );
+      return events.rows;
     }
 
     async function verifyDownloaded(bytes: Buffer, id: string) {
@@ -357,10 +433,9 @@ describe.skipIf(!integration)(
         password,
       });
       expect(registration.status, await registration.clone().text()).toBe(200);
-      fixtureUserId = (await registration.json()).user.id;
       const verified = await client.query(
         'update "user" set email_verified = true where id = $1 and email = $2 returning id',
-        [fixtureUserId, email],
+        [(await registration.json()).user.id, email],
       );
       expect(verified.rowCount).toBe(1);
       const login = await request("/auth/sign-in/email", "POST", {
@@ -372,23 +447,16 @@ describe.skipIf(!integration)(
         .getSetCookie()
         .map((item) => item.split(";")[0])
         .join("; ");
-      const pdf = await PDFDocument.create();
-      pdf
-        .addPage([300, 400])
-        .drawText("Isolated certificate export agreement", {
-          x: 20,
-          y: 350,
-          size: 12,
-        });
-      const body = new FormData();
-      body.append(
-        "file",
-        new Blob([await pdf.save()], { type: "application/pdf" }),
-        "certificate-fixture.pdf",
-      );
-      const uploaded = await request("/documents", "POST", body);
-      expect(uploaded.status, await uploaded.clone().text()).toBe(201);
-      doc = await uploaded.json();
+      const saved = await request("/signatures", "POST", {
+        name: "Fixture signature",
+        source: "drawn",
+        png: `data:image/png;base64,${(await signaturePng()).toString("base64")}`,
+      });
+      expect(saved.status, await saved.clone().text()).toBe(201);
+      signatureId = (await saved.json()).id;
+      const completed = await completeDocument();
+      doc = completed.document;
+      await finished(completed.exportId);
     }, 30000);
 
     afterAll(async () => {
@@ -401,56 +469,6 @@ describe.skipIf(!integration)(
           socketServer.close(() => resolve()),
         );
       if (client) {
-        if (fixtureUserId) {
-          await client.query("begin");
-          try {
-            if (doc?.id) {
-              const owned = await client.query(
-                "select user_id from document where id = $1",
-                [doc.id],
-              );
-              expect(owned.rows[0]?.user_id).toBe(fixtureUserId);
-              await client.query(
-                "delete from audit_event where document_id = $1",
-                [doc.id],
-              );
-              await client.query(
-                "delete from document_export where document_id = $1",
-                [doc.id],
-              );
-              await client.query(
-                "delete from document where id = $1 and user_id = $2",
-                [doc.id, fixtureUserId],
-              );
-            }
-            await client.query('delete from "session" where user_id = $1', [
-              fixtureUserId,
-            ]);
-            await client.query("delete from account where user_id = $1", [
-              fixtureUserId,
-            ]);
-            await client.query('delete from "user" where id = $1', [
-              fixtureUserId,
-            ]);
-            await client.query("commit");
-            evidence.fixtureMetadataRemoved = true;
-            const remaining = await client.query(
-              'select (select count(*)::int from document_export where document_id = $1) as "exportsRemaining", (select count(*)::int from "user" where id = $2) as "usersRemaining"',
-              [
-                doc?.id ?? "00000000-0000-0000-0000-000000000000",
-                fixtureUserId,
-              ],
-            );
-            expect(remaining.rows[0]).toEqual({
-              exportsRemaining: 0,
-              usersRemaining: 0,
-            });
-            evidence.cleanup = { documentId: doc?.id, ...remaining.rows[0] };
-          } catch (error) {
-            await client.query("rollback");
-            throw error;
-          }
-        }
         await client.end();
       }
       if (cluster) {
@@ -543,24 +561,18 @@ describe.skipIf(!integration)(
     it.each(["provider-failure", "policy-response-mismatch"] as const)(
       "does not publish an artifact after %s",
       async (variant) => {
-        const saved = await request(`/documents/${doc.id}/placements`, "PUT", {
-          revision: doc.revision,
-          placements: [],
-        });
-        expect(saved.status).toBe(200);
-        doc = await saved.json();
         providerFailed = variant === "provider-failure";
         mismatchedResponse = variant === "policy-response-mismatch";
-        const record = await prepare();
-        const result = await finished(record.id, "failed");
+        const { exportId } = await completeDocument();
+        const result = await finished(exportId, "failed");
         expect(result.seal).toBeNull();
         expect(result.error).not.toContain("Synthetic");
-        expect((await request(`/exports/${record.id}/download`)).status).toBe(
+        expect((await request(`/exports/${exportId}/download`)).status).toBe(
           409,
         );
         const rows = await client.query(
           "select file_key, sha256, seal from document_export where id = $1",
-          [record.id],
+          [exportId],
         );
         expect(rows.rows[0]).toEqual({
           file_key: null,
@@ -572,5 +584,38 @@ describe.skipIf(!integration)(
         mismatchedResponse = false;
       },
     );
+
+    it("prepares an unsigned download without a seal", async () => {
+      const draft = await uploadDraft();
+      const result = await finished((await prepare(false, draft)).id);
+      expect([result.sealPolicyId, result.seal, result.signed]).toEqual([
+        "",
+        null,
+        false,
+      ]);
+      expect(await auditEvents(draft.id)).toEqual([
+        { event: "export_finalized", sealPolicyId: "" },
+      ]);
+    });
+
+    it("lets the worker refuse a seal that an earlier release queued for a draft", async () => {
+      const draft = await uploadDraft();
+      const id = randomUUID();
+      // The worker finds a stored export by itself within ten seconds.
+      await client.query(
+        `insert into document_export (id, document_id, revision, rasterize, seal_policy_id, original_key, layers)
+         select $1, id, revision, false, $2, file_key, '[]' from document where id = $3`,
+        [id, policyId, draft.id],
+      );
+      // Asking for the download again waits for that export.
+      expect((await prepare(false, draft)).id).toBe(id);
+      const result = await finished(id);
+      expect([result.sealPolicyId, result.seal]).toEqual(["", null]);
+      expect((await prepare(false, draft)).id).toBe(id);
+      expect((await download(id)).subarray(0, 5).toString()).toBe("%PDF-");
+      expect(await auditEvents(draft.id)).toEqual([
+        { event: "export_finalized", sealPolicyId: "" },
+      ]);
+    });
   },
 );

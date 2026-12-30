@@ -258,17 +258,23 @@ async function firstRun() {
   );
   const link = verification.Text.match(/https?:\/\/\S+verify-email\S+/)?.[0];
   assert(link, "verification link missing");
-  const verified = await fetch(link, { redirect: "manual" });
-  assert(
-    verified.status < 400,
-    `verification link answered ${verified.status}`,
-  );
   const signedIn = await request("/api/auth/sign-in/email", {
     method: "POST",
     body: { email: owner.email, password: owner.password },
   });
   await json(signedIn);
   let cookie = cookiesOf(signedIn);
+  // The link verifies the address only for the signed-in account.
+  const verified = await fetch(link, {
+    redirect: "manual",
+    headers: { cookie },
+  });
+  assert(
+    verified.status < 400,
+    `verification link answered ${verified.status}`,
+  );
+  const me = await json(await request("/api/me", { cookie }));
+  assert.equal(me.user.emailVerified, true, "email address not verified");
   pass("registration, email verification and sign-in", owner.email);
 
   const promoted = await bootstrapAdmin(owner.email);

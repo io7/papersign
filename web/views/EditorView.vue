@@ -119,7 +119,6 @@ const recipientName = ref(""),
   >([]),
   emailPreview = ref<any>(),
   emailEnabled = ref(false);
-const certificateSealingEnabled = ref(false);
 const ownerReviewDialog = ref<InstanceType<typeof OwnerReviewDialog>>();
 const termsLocked = ref(false);
 // Email the first signer as soon as the links exist (only offered with SMTP).
@@ -128,6 +127,8 @@ const completedRecord = ref<{
   state: string;
   error?: string;
   message?: string;
+  /** Whether the completed PDF carries the organization seal. */
+  sealed?: boolean;
   evidenceComplete?: boolean;
   receipt?: { manifestSha256: string; finalPdfSha256: string };
   timestamp?: { state: string };
@@ -186,6 +187,17 @@ const declinedSigner = computed(() =>
 const currentSigner = computed(() =>
   invitations.value.find((invitation) => invitation.canSign),
 );
+// A prepared PDF shows one version of the document. After an edit, a signature
+// or a cancellation it is an earlier version, so it is no longer offered.
+const currentExport = computed(() =>
+  exportJob.value?.revision === doc.value?.revision
+    ? exportJob.value
+    : undefined,
+);
+watch(currentExport, (current, previous) => {
+  // The message that a PDF is ready goes together with its link.
+  if (previous?.state === "ready" && !current) notice.value = "";
+});
 const isMine = (invitation: { email: string }) =>
   invitation.email.toLowerCase() === currentUser.value?.email.toLowerCase();
 // The owner is never emailed about their own turn: they sign here.
@@ -262,7 +274,6 @@ onMounted(async () => {
     signatures.value = sigs;
     selectedSignature.value = sigs[0]?.id ?? "";
     emailEnabled.value = cfg.emailEnabled;
-    certificateSealingEnabled.value = cfg.certificateSealingEnabled === true;
   } catch (e) {
     error.value = errorMessage(e);
   } finally {
@@ -609,9 +620,14 @@ async function pollExport() {
     exportJob.value = await api<ExportInfo>(`/exports/${exportJob.value.id}`);
     if (exportJob.value.state === "ready") {
       busy.value = false;
+      if (!currentExport.value) {
+        notice.value =
+          "The document changed while its PDF was being prepared. Prepare the download again.";
+        return;
+      }
       notice.value = exportJob.value.seal
         ? "Your PDF is ready with a verified certificate seal and trusted timestamp."
-        : "Your signed PDF is ready to download.";
+        : `Your ${exportJob.value.signed ? "signed " : ""}PDF is ready to download.`;
     } else if (exportJob.value.state === "failed") {
       busy.value = false;
       error.value =
@@ -1531,6 +1547,10 @@ async function sendEmail() {
               download
               ><Download :size="18" />Download completed PDF</a
             >
+            <p v-if="completedRecord.sealed" class="hint">
+              The completed PDF includes an organization certificate seal,
+              trusted timestamp and embedded validation evidence.
+            </p>
             <p v-if="completedRecord.evidenceComplete === false" class="notice">
               {{ completedRecord.message }}
             </p>
@@ -1615,11 +1635,13 @@ async function sendEmail() {
               <SlidersHorizontal :size="16" />Advanced download
             </button>
             <a
-              v-if="exportJob?.state === 'ready'"
+              v-if="currentExport?.state === 'ready'"
               class="button secondary full download-ready"
-              :href="`/api/exports/${exportJob.id}/download`"
+              :href="`/api/exports/${currentExport.id}/download`"
               download
-              ><Download :size="18" />Download signed PDF</a
+              ><Download :size="18" />{{
+                currentExport.signed ? "Download signed PDF" : "Download PDF"
+              }}</a
             >
             <p class="hint">Your original PDF stays intact.</p>
             <button
@@ -1629,17 +1651,13 @@ async function sendEmail() {
             >
               Request document deletion
             </button>
-            <p v-if="certificateSealingEnabled" class="hint">
-              Downloads include an organization certificate seal, trusted
-              timestamp and embedded validation evidence.
-            </p>
             <p
-              v-if="exportJob?.state === 'ready' && exportJob.seal"
+              v-if="currentExport?.state === 'ready' && currentExport.seal"
               class="hint"
               role="status"
             >
               Certificate seal verified. Timestamp:
-              {{ formatDate(exportJob.seal.timestamp) }}.
+              {{ formatDate(currentExport.seal.timestamp) }}.
             </p>
           </template>
         </section>
@@ -1671,7 +1689,7 @@ async function sendEmail() {
         </button>
       </div>
       <p id="advanced-download-description" class="muted">
-        Choose how to prepare your signed PDF.
+        Choose how to prepare your PDF.
       </p>
       <form @submit.prevent="startExport(rasterize)">
         <label class="checkbox"

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { Check, Download, ShieldCheck } from "@lucide/vue";
 import CopyField from "../components/CopyField.vue";
-import { api, errorMessage, json, refreshUser } from "../api";
+import { api, ApiError, errorMessage, json, refreshUser } from "../api";
 type Security = {
   email: string;
   emailVerified: boolean;
@@ -21,7 +21,8 @@ type Security = {
     userAgent: string | null;
   }[];
 };
-const route = useRoute();
+const route = useRoute(),
+  router = useRouter();
 const security = ref<Security | null>(null),
   loading = ref(true),
   busy = ref("");
@@ -42,13 +43,40 @@ const setupKey = computed(() =>
 async function load() {
   security.value = await api<Security>("/account/security");
 }
+const INVALID_LINK =
+  "The verification link is invalid or has expired. Send a new link below.";
+const OTHER_ACCOUNT =
+  "You are signed in to another account. Sign out, then sign in with the email address this link was sent to. That finishes the verification.";
+/**
+ * Finishes a verification link that was opened before signing in. The token
+ * stays in the address until it is used up or turns out to be invalid, so that
+ * signing in to the right account, or a reload, can still finish it.
+ */
+async function finishVerification(token: string) {
+  try {
+    await api(`/auth/verify-email?token=${encodeURIComponent(token)}`);
+  } catch (e) {
+    const status = e instanceof ApiError ? e.status : undefined;
+    if (status === 401) {
+      error.value = INVALID_LINK;
+      await router.replace(route.path);
+    } else error.value = status === 403 ? OTHER_ACCOUNT : errorMessage(e);
+    return;
+  }
+  await router.replace({ path: route.path, query: { verified: "1" } });
+  await refreshUser();
+}
 onMounted(async () => {
   try {
+    if (route.query.verify)
+      await finishVerification(String(route.query.verify));
     await load();
-    if (route.query.error)
-      error.value =
-        "The verification link is invalid or has expired. Send a new link below.";
-    else if (route.query.verified && security.value?.emailVerified)
+    if (route.query.error) error.value = INVALID_LINK;
+    else if (
+      !error.value &&
+      route.query.verified &&
+      security.value?.emailVerified
+    )
       notice.value = "Your email address is verified.";
   } catch (e) {
     error.value = errorMessage(e);

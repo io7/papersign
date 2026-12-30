@@ -8,7 +8,7 @@ const url =
 const fixtures: { name: string; text: string; design: EmailDesign }[] = [
   {
     name: "verify-email",
-    text: `Confirm that this email address belongs to you by opening this link within one hour:\n${url}\n\nIf you did not request this, ignore this email.\n\nPaperSign`,
+    text: `Confirm that this email address belongs to you by opening this link within one hour. If you are not signed in, PaperSign asks you to sign in first:\n${url}\n\nIf you did not create a PaperSign account, ignore this email. The address then stays unverified.\n\nPaperSign`,
     design: {
       heading: "Verify your email address",
       preview:

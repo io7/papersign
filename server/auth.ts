@@ -10,6 +10,7 @@ import { config } from "./config.js";
 import { mailConfigured, sendSecurityMail } from "./mail.js";
 import { reportError } from "./alerts.js";
 import { emailHtml, type EmailDesign } from "./email-design.js";
+import { personName } from "./single-line.js";
 
 const verifiedFactorPaths = new Set([
   "/two-factor/verify-totp",
@@ -142,6 +143,36 @@ async function accountMail(
     console.error("PaperSign account email delivery failed.");
   }
 }
+async function signedInEmail(headers: Headers): Promise<string | undefined> {
+  const active = await auth.api.getSession({
+    headers,
+    query: { disableRefresh: true },
+  });
+  return active?.user.email;
+}
+/**
+ * Anyone can register an address that is not theirs, and Better Auth verifies
+ * the account that holds the address, whoever opens the mailed link. A verified
+ * address counts as proof of the mailbox when somebody signs, so the link only
+ * works for a person who is signed in to that account. Others go to the account
+ * page, which asks them to sign in and then finishes with the same token.
+ */
+async function requireSignedInAccount(
+  account: { email: string },
+  request?: Request,
+) {
+  if (request && (await signedInEmail(request.headers)) === account.email)
+    return;
+  const link = request && new URL(request.url).searchParams;
+  if (link?.has("callbackURL"))
+    throw new APIError("FOUND", undefined, {
+      location: `${config.APP_URL}/account?verify=${encodeURIComponent(link.get("token") ?? "")}`,
+    });
+  throw new APIError("FORBIDDEN", {
+    message:
+      "Sign in to the account that this link was sent for, then open the link again.",
+  });
+}
 // Better Auth's own messages can hold token values, so alerts name only the
 // error type.
 function authFailed(error?: unknown) {
@@ -228,11 +259,12 @@ export const auth = betterAuth({
     sendOnSignIn: false,
     autoSignInAfterVerification: false,
     expiresIn: 60 * 60,
+    beforeEmailVerification: requireSignedInAccount,
     sendVerificationEmail: async ({ user, url }) => {
       void accountMail(
         user.email,
         "Verify your PaperSign email address",
-        `Confirm that this email address belongs to you by opening this link within one hour:\n${url}\n\nIf you did not request this, ignore this email.\n\nPaperSign`,
+        `Confirm that this email address belongs to you by opening this link within one hour. If you are not signed in, PaperSign asks you to sign in first:\n${url}\n\nIf you did not create a PaperSign account, ignore this email. The address then stays unverified.\n\nPaperSign`,
         {
           heading: "Verify your email address",
           preview:
@@ -268,6 +300,19 @@ export const auth = betterAuth({
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      // Before Better Auth looks the address up: its answer must stay the same
+      // for a new and for a known address.
+      if (
+        ["/sign-up/email", "/update-user"].includes(ctx.path) &&
+        ctx.body?.name !== undefined
+      ) {
+        const name = personName.safeParse(ctx.body.name);
+        if (!name.success)
+          throw new APIError("BAD_REQUEST", {
+            message: "Enter a name of up to 100 characters.",
+          });
+        return { context: { body: { ...ctx.body, name: name.data } } };
+      }
       if (
         ["/request-password-reset", "/send-verification-email"].includes(
           ctx.path,

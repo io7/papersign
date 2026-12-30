@@ -104,6 +104,13 @@ separate from document signing invitations, which let guests sign without
 creating an account. Neither flow verifies a person's legal identity, and the
 account email verification flag remains false for a newly invited account.
 
+A verification link works only for a person who is signed in to the account it
+was sent for. PaperSign asks anyone else to sign in first and then finishes, so
+an account that somebody else registered with an address cannot become verified
+because the owner of the mailbox opens the link. That owner can take the account
+over with a password reset, which signs out everybody else; an authenticator that
+was set up on the account stays enabled.
+
 If the email already has an account when an Admin creates the invitation, use
 **Users** to manage that account's role instead. If the person registers after
 the invitation was created, they must sign into the matching account before

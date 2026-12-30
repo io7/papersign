@@ -1,4 +1,4 @@
-import { assertTestMail } from "./helpers/test-mail.js";
+import { assertTestMail, waitForTestMail } from "./helpers/test-mail.js";
 import { verifyFixtureEmail, fixtureTotp } from "./helpers/account-security.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID, createHash } from "node:crypto";
@@ -591,7 +591,7 @@ describe("Admin authorization, private records, account invitations and role rac
       `/account-invitations/${invited.token}/accept`,
       "",
       "POST",
-      { name: "Invited admin", password },
+      { name: "Invited\r\nadmin", password },
     );
     expect(accepted.status, await accepted.clone().text()).toBe(200);
     expect(await accepted.json()).toMatchObject({
@@ -601,6 +601,12 @@ describe("Admin authorization, private records, account invitations and role rac
     expect(accepted.headers.getSetCookie()).toHaveLength(0);
     expect(await rememberInvited(invited.email)).toHaveLength(1);
     expect((await rememberInvited(invited.email))[0].role).toBe("admin");
+    const [account] = (
+      await database.query('select name from "user" where email = $1', [
+        invited.email,
+      ])
+    ).rows;
+    expect(account.name).toBe("Invited admin");
     expect(
       (await request(`/account-invitations/${invited.token}`)).status,
     ).toBe(404);
@@ -619,8 +625,21 @@ describe("Admin authorization, private records, account invitations and role rac
       password,
     });
     expect(signedIn.status, await signedIn.clone().text()).toBe(200);
-    const invitedAccount = (await rememberInvited(invited.email))[0];
-    await verifyFixtureEmail(invitedAccount.id, invited.email);
+    // An invited account verifies its address like any other: signed in, with
+    // the link from Account security.
+    const asked = Date.now();
+    expect(
+      (await request("/account/verify-email", cookies(signedIn), "POST"))
+        .status,
+    ).toBe(200);
+    const mail = await waitForTestMail(invited.email, "Verify", asked);
+    const link = new URL(mail.text.match(/https?:\/\/\S+/)![0]);
+    const opened = await request(
+      link.pathname.replace("/api", "") + link.search,
+      cookies(signedIn),
+    );
+    expect(opened.status).toBe(302);
+    expect(opened.headers.get("location")).toBe(`${base}/account?verified=1`);
     const invitedCookie = await enrollFixtureMfa(cookies(signedIn));
     expect((await request("/admin/summary", invitedCookie)).status).toBe(200);
     // Keep exactly two Admins for the later last-Admin race.
