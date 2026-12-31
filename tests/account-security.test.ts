@@ -853,8 +853,10 @@ describe("Limits on guessing", () => {
     expect(await browser.session()).toBeNull();
     await again();
     // The account waits now. What is entered meanwhile costs the session nothing.
-    for (let i = 0; i < 6; i++)
-      expect((await enter(totp(setup.totpURI))).status).toBe(429);
+    const waiting = await Promise.all(
+      Array.from({ length: 6 }, () => enter(totp(setup.totpURI))),
+    );
+    expect(new Set(waiting.map((r) => r.status))).toEqual(new Set([429]));
     // The wait is over.
     await db
       .update(twoFactor)
@@ -885,10 +887,9 @@ describe("Limits on guessing", () => {
       ),
     );
     // Others are refused, or find the session gone already.
-    const codes = await Promise.all(
-      answers.map(async (r) => (await r.json()).code),
+    expect(answers.filter((r) => r.body?.code === "INVALID_CODE")).toHaveLength(
+      5,
     );
-    expect(codes.filter((code) => code === "INVALID_CODE")).toHaveLength(5);
     expect(await browser.session()).toBeNull();
     const [row] = await db
       .select()

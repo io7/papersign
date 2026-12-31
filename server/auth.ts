@@ -106,19 +106,11 @@ const CODES_PER_SESSION = 5;
 const CODES_BEFORE_LOCK = 10;
 const CODE_LOCK_MINUTES = 15;
 const sessionCodes = new WeakMap<object, { token: string; last: boolean }>();
-/** Counts a code in its session before it is checked. */
-async function takeSessionCode(token: string) {
-  const [row] = await db
-    .update(schema.session)
-    .set({ codeAttempts: sql`${schema.session.codeAttempts} + 1` })
-    .where(eq(schema.session.token, token))
-    .returning({ tries: schema.session.codeAttempts });
-  return row?.tries ?? Infinity;
-}
-/** Counts it for the account as well. False means the account has to wait. */
-async function takeCodeAttempt(userId: string) {
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+/** Counts a code for the account. False means the account has to wait. */
+async function takeCodeAttempt(tx: Transaction, userId: string) {
   const tries = sql`case when ${twoFactor.lockedUntil} <= now() then 1 else ${twoFactor.failedVerificationCount} + 1 end`;
-  const [row] = await db
+  const [row] = await tx
     .update(twoFactor)
     .set({
       failedVerificationCount: tries,
@@ -136,6 +128,27 @@ async function takeCodeAttempt(userId: string) {
     .returning({ id: twoFactor.id });
   return Boolean(row);
 }
+/**
+ * Counts a code for its session and its account before it is checked. The row
+ * of the session is locked meanwhile, so requests in parallel take turns, and a
+ * code that one of the two refuses is not counted at all.
+ */
+const takeSessionCode = (token: string, userId: string) =>
+  db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ tries: schema.session.codeAttempts })
+      .from(schema.session)
+      .where(eq(schema.session.token, token))
+      .for("update");
+    if (!row || row.tries >= CODES_PER_SESSION) return "session used up";
+    if (!(await takeCodeAttempt(tx, userId))) return "account waits";
+    const tries = row.tries + 1;
+    await tx
+      .update(schema.session)
+      .set({ codeAttempts: tries })
+      .where(eq(schema.session.token, token));
+    return { last: tries === CODES_PER_SESSION };
+  });
 const signInStarts = new WeakMap<object, { startedAt: Date; until?: Date }>();
 // Requests that confirm a newly set-up authenticator.
 const enrollments = new WeakSet<object>();
@@ -438,25 +451,15 @@ export const auth = betterAuth({
           enrollments.add(ctx.request);
         else if (active) {
           const { token } = active.session;
-          const tries = await takeSessionCode(token);
-          if (tries > CODES_PER_SESSION)
+          const taken = await takeSessionCode(token, active.user.id);
+          if (typeof taken === "string")
             throw new APIError("TOO_MANY_REQUESTS", {
-              message: "Too many wrong codes. Sign in again.",
+              message:
+                taken === "account waits"
+                  ? `Too many wrong codes. Wait ${CODE_LOCK_MINUTES} minutes and try again.`
+                  : "Too many wrong codes. Sign in again.",
             });
-          if (!(await takeCodeAttempt(active.user.id))) {
-            // Nothing was checked, so the session keeps what it had left.
-            await db
-              .update(schema.session)
-              .set({ codeAttempts: sql`${schema.session.codeAttempts} - 1` })
-              .where(eq(schema.session.token, token));
-            throw new APIError("TOO_MANY_REQUESTS", {
-              message: `Too many wrong codes. Wait ${CODE_LOCK_MINUTES} minutes and try again.`,
-            });
-          }
-          sessionCodes.set(ctx.request, {
-            token,
-            last: tries === CODES_PER_SESSION,
-          });
+          sessionCodes.set(ctx.request, { token, ...taken });
         }
       }
       if (sensitiveFactorPaths.has(ctx.path)) {
