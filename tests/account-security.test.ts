@@ -843,17 +843,18 @@ describe("Limits on guessing", () => {
     expect((await enter(totp(setup.totpURI))).status).toBe(200);
     for (let i = 0; i < 5; i++) await enter(wrong(totp(setup.totpURI)));
     expect(await browser.session()).toBeNull();
-    // A new session has five of its own, and no more when they come at once.
+    // A new session has five of its own.
     await again();
-    expect((await enter(wrong(totp(setup.totpURI)))).status).toBe(401);
-    expect(await browser.session()).toBeTruthy();
-    const answers = await Promise.all(
-      Array.from({ length: 8 }, () => enter(wrong(totp(setup.totpURI)))),
-    );
-    expect(answers.filter((r) => r.status === 401)).toHaveLength(4);
+    for (let i = 0; i < 4; i++) {
+      expect((await enter(wrong(totp(setup.totpURI)))).status).toBe(401);
+      expect(await browser.session()).toBeTruthy();
+    }
+    await enter(wrong(totp(setup.totpURI)));
     expect(await browser.session()).toBeNull();
     await again();
-    expect((await enter(totp(setup.totpURI))).status).toBe(429);
+    // The account waits now. What is entered meanwhile costs the session nothing.
+    for (let i = 0; i < 6; i++)
+      expect((await enter(totp(setup.totpURI))).status).toBe(429);
     // The wait is over.
     await db
       .update(twoFactor)
@@ -868,6 +869,32 @@ describe("Limits on guessing", () => {
       failedVerificationCount: 0,
       lockedUntil: null,
     });
+  });
+  it("checks no more than five codes of a session that come at once", async () => {
+    const account = await createAccount();
+    const setup = await enroll(account.browser);
+    const browser = await rememberedLogin(account.email, setup.totpURI);
+    browser.ip = `127.42.11.${++clientIndex}`;
+    await browser.request("/sign-out", {});
+    await browser.request("/sign-in/email", { email: account.email, password });
+    const answers = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        browser.request("/two-factor/verify-totp", {
+          code: wrong(totp(setup.totpURI)),
+        }),
+      ),
+    );
+    // Others are refused, or find the session gone already.
+    const codes = await Promise.all(
+      answers.map(async (r) => (await r.json()).code),
+    );
+    expect(codes.filter((code) => code === "INVALID_CODE")).toHaveLength(5);
+    expect(await browser.session()).toBeNull();
+    const [row] = await db
+      .select()
+      .from(twoFactor)
+      .where(eq(twoFactor.userId, account.id));
+    expect(row).toMatchObject({ failedVerificationCount: 5 });
   });
   it("keeps what confirmed a session: a recovery code is not the authenticator", async () => {
     const account = await createAccount();

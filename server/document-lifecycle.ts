@@ -571,6 +571,7 @@ export async function registerDocumentLifecycleRoutes(
   });
   app.post(
     "/api/documents/:id/invitations/:invitationId/reissue",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (req) => {
       const u = await deps.actor(req),
         id = getId(req),

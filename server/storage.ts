@@ -86,12 +86,13 @@ export async function normalizeSignature(data: string) {
     .raw()
     .toBuffer({ resolveWithObject: true });
   removeWhiteBackground(pixels);
-  const ink = inkBounds(pixels, info.width, info.height);
-  if (!ink)
-    throw Object.assign(
+  const blank = () =>
+    Object.assign(
       new Error("The signature is blank. Draw or upload a visible signature."),
       { statusCode: 400 },
     );
+  const ink = inkBounds(pixels, info.width, info.height);
+  if (!ink) throw blank();
   const raw = (width: number, height: number) => ({
     raw: { width, height, channels: 4 as const },
     limitInputPixels: MAX_SIGNATURE_PIXELS,
@@ -110,15 +111,10 @@ export async function normalizeSignature(data: string) {
   // stays the same when it is stored again.
   const { width, height } = scaled.info;
   removeWhiteBackground(scaled.data);
+  const visible = inkBounds(scaled.data, width, height);
+  if (!visible) throw blank();
   const clipped = await sharp(scaled.data, raw(width, height))
-    .extract(
-      inkBounds(scaled.data, width, height) ?? {
-        left: 0,
-        top: 0,
-        width,
-        height,
-      },
-    )
+    .extract(visible)
     .extend({
       top: SIGNATURE_MARGIN,
       bottom: SIGNATURE_MARGIN,

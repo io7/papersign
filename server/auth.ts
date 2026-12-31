@@ -443,10 +443,16 @@ export const auth = betterAuth({
             throw new APIError("TOO_MANY_REQUESTS", {
               message: "Too many wrong codes. Sign in again.",
             });
-          if (!(await takeCodeAttempt(active.user.id)))
+          if (!(await takeCodeAttempt(active.user.id))) {
+            // Nothing was checked, so the session keeps what it had left.
+            await db
+              .update(schema.session)
+              .set({ codeAttempts: sql`${schema.session.codeAttempts} - 1` })
+              .where(eq(schema.session.token, token));
             throw new APIError("TOO_MANY_REQUESTS", {
               message: `Too many wrong codes. Wait ${CODE_LOCK_MINUTES} minutes and try again.`,
             });
+          }
           sessionCodes.set(ctx.request, {
             token,
             last: tries === CODES_PER_SESSION,

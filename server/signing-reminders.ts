@@ -91,11 +91,11 @@ async function send(
   mail: { to: string; subject: string; text: string; html: string },
   label: string,
   events: { sent: string; failed: string },
-  allowed = true,
+  allowed: () => Promise<boolean> = async () => true,
 ) {
   let event = events.sent;
   try {
-    if (!allowed) throw new Error(DAILY_EMAILS_USED_UP);
+    if (!(await allowed())) throw new Error(DAILY_EMAILS_USED_UP);
     await sendSecurityMail({ ...mail, label });
   } catch {
     event = events.failed;
@@ -175,7 +175,7 @@ export async function processSigningReminders(): Promise<void> {
         ),
         "Signing reminder",
         { sent: "reminder_sent", failed: "reminder_failed" },
-        await maySendSigningEmail(owner.id, claimed.email),
+        () => maySendSigningEmail(owner.id, claimed.email),
       );
     } else {
       const claimed = await claim(
