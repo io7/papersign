@@ -269,16 +269,20 @@ export const exportsTable = pgTable(
       .where(sql`${t.canonical} = true`),
   ],
 );
-export const audit = pgTable("audit_event", {
-  id: text("id").primaryKey(),
-  documentId: text("document_id")
-    .notNull()
-    .references(() => documents.id),
-  actor: text("actor").notNull(),
-  event: text("event").notNull(),
-  details: jsonb("details").notNull().default({}),
-  createdAt: time("created_at").notNull().defaultNow(),
-});
+export const audit = pgTable(
+  "audit_event",
+  {
+    id: text("id").primaryKey(),
+    documentId: text("document_id")
+      .notNull()
+      .references(() => documents.id),
+    actor: text("actor").notNull(),
+    event: text("event").notNull(),
+    details: jsonb("details").notNull().default({}),
+    createdAt: time("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("audit_document_idx").on(t.documentId, t.createdAt)],
+);
 export const serviceHeartbeats = pgTable("service_heartbeat", {
   name: text("name").primaryKey(),
   updatedAt: time("updated_at").notNull().defaultNow(),

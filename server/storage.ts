@@ -19,7 +19,10 @@ import { config } from "./config.js";
 import {
   MAX_SIGNATURE_BYTES,
   MAX_SIGNATURE_PIXELS,
-  SIGNATURE_VISIBLE_ALPHA,
+  SIGNATURE_MARGIN,
+  SIGNATURE_MAX_HEIGHT,
+  SIGNATURE_MAX_WIDTH,
+  inkBounds,
   removeWhiteBackground,
 } from "../shared/signature-image.js";
 export const sha256 = (bytes: Buffer | string) =>
@@ -50,6 +53,11 @@ export async function storeFile(
 }
 export const loadFile = (key: string) => readFile(filePath(key));
 export const removeFile = (key: string) => rm(filePath(key), { force: true });
+/**
+ * Turns a signature image into the one that is stored: the ink alone. The page
+ * prepares the image the same way before it shows it to the signer, so an image
+ * from the page comes out with the pixels it went in with.
+ */
 export async function normalizeSignature(data: string) {
   if (
     !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(data) ||
@@ -78,42 +86,28 @@ export async function normalizeSignature(data: string) {
     .raw()
     .toBuffer({ resolveWithObject: true });
   removeWhiteBackground(pixels);
-  let left = info.width,
-    top = info.height,
-    right = -1,
-    bottom = -1;
-  for (let y = 0; y < info.height; y++)
-    for (let x = 0; x < info.width; x++) {
-      const offset = (y * info.width + x) * 4;
-      if (pixels[offset + 3] > SIGNATURE_VISIBLE_ALPHA) {
-        left = Math.min(left, x);
-        right = Math.max(right, x);
-        top = Math.min(top, y);
-        bottom = Math.max(bottom, y);
-      }
-    }
-  if (right < left || bottom < top)
+  const ink = inkBounds(pixels, info.width, info.height);
+  if (!ink)
     throw Object.assign(
       new Error("The signature is blank. Draw or upload a visible signature."),
       { statusCode: 400 },
     );
-  const margin = 8;
   const clipped = await sharp(pixels, {
     raw: { width: info.width, height: info.height, channels: 4 },
     limitInputPixels: MAX_SIGNATURE_PIXELS,
   })
-    .extract({ left, top, width: right - left + 1, height: bottom - top + 1 })
+    .extract(ink)
     .resize({
-      width: 1600,
-      height: 600,
+      width: SIGNATURE_MAX_WIDTH,
+      height: SIGNATURE_MAX_HEIGHT,
       fit: "inside",
       withoutEnlargement: true,
     })
     .extend({
-      top: margin,
-      bottom: margin,
-      left: margin,
-      right: margin,
+      top: SIGNATURE_MARGIN,
+      bottom: SIGNATURE_MARGIN,
+      left: SIGNATURE_MARGIN,
+      right: SIGNATURE_MARGIN,
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     })
     .png()

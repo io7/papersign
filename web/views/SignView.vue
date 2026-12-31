@@ -1328,7 +1328,10 @@ async function sign() {
                 successfully. If the viewer reports an error, reload the page.
               </p>
               <p class="hint">
-                Your signature and acceptance time will be recorded.
+                Your signature and acceptance time will be recorded. When
+                signing has finished, the sender and everyone who signed can
+                download the signing record. It holds the name, email address,
+                signature and signing time of each signer.
               </p>
               <button
                 type="button"

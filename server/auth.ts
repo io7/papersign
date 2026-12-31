@@ -388,7 +388,8 @@ export const auth = betterAuth({
         const name = personName.safeParse(ctx.body.name);
         if (!name.success)
           throw new APIError("BAD_REQUEST", {
-            message: "Enter a name of up to 100 characters.",
+            message:
+              "Enter a name of up to 100 characters, without a web address or email address.",
           });
         return { context: { body: { ...ctx.body, name: name.data } } };
       }

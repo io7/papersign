@@ -17,22 +17,26 @@ type Recipient = {
   url: string;
 };
 
+/** The people on the document who did not sign it. */
+export type Absent = { declined: string[]; revoked: string[] };
+
 /**
  * The email that tells one person the document is complete. When someone
- * declined, it says that not everyone signed, and who declined.
+ * declined, or the sender revoked a request, it says that not everyone signed
+ * and who did not, as the signing record does.
  */
 export function completionMail(
   recipient: Recipient,
   documentName: string,
   ownerName: string,
-  declinedNames: string[] = [],
+  absent: Absent = { declined: [], revoked: [] },
 ) {
-  if (declinedNames.length)
+  if (absent.declined.length || absent.revoked.length)
     return finishedWithoutEveryoneMail(
       recipient,
       documentName,
       ownerName,
-      declinedNames,
+      absent,
     );
   const subject = `Everyone has signed ${documentName}`;
   if (recipient.kind === "owner") {
@@ -65,11 +69,15 @@ function finishedWithoutEveryoneMail(
   recipient: Recipient,
   documentName: string,
   ownerName: string,
-  declinedNames: string[],
+  { declined, revoked }: Absent,
 ) {
   const subject = `Signing has finished for ${documentName}`;
-  const verb = declinedNames.length === 1 ? "declined" : "each declined";
-  const notEveryone = `Not everyone signed: ${declinedNames.join(", ")} ${verb}. Only the people listed as signed in the signing record signed it.`;
+  const reasons: string[] = [];
+  if (declined.length === 1) reasons.push(`${declined[0]} declined`);
+  if (declined.length > 1) reasons.push(`${declined.join(", ")} each declined`);
+  if (revoked.length)
+    reasons.push(`the request to ${revoked.join(", ")} was withdrawn`);
+  const notEveryone = `Not everyone signed: ${reasons.join(", and ")}. Only the people listed as signed in the signing record signed it.`;
   if (recipient.kind === "owner") {
     const text = `Hello ${recipient.name},\n\nSigning has finished for “${documentName}”. ${notEveryone} The final PDF and the signing record are ready.\n\nOpen the document:\n${recipient.url}\n\nPaperSign`;
     return {
@@ -132,10 +140,12 @@ export async function emailCompletion(documentId: string): Promise<void> {
     .orderBy(asc(invitations.signingOrder));
   const signers = requests.filter((request) => request.state === "signed");
   if (!signers.length) return;
-  // People who declined get no completion email; the others hear who declined.
-  const declinedNames = requests
-    .filter((request) => request.state === "declined")
-    .map((request) => request.name);
+  // People who did not sign get no completion email; the others hear who it was.
+  const names = (state: string) =>
+    requests
+      .filter((request) => request.state === state)
+      .map((request) => request.name);
+  const absent = { declined: names("declined"), revoked: names("revoked") };
   const owner = await db.query.user.findFirst({
     where: eq(user.id, document.userId),
   });
@@ -167,7 +177,7 @@ export async function emailCompletion(documentId: string): Promise<void> {
     let event = "completion_email_sent";
     try {
       await sendSecurityMail({
-        ...completionMail(recipient, document.name, ownerName, declinedNames),
+        ...completionMail(recipient, document.name, ownerName, absent),
         label: "Completion email",
       });
     } catch {

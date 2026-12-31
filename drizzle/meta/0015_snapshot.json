@@ -1,5 +1,5 @@
 {
-  "id": "59ee41a7-288b-4dda-a406-4b072e0f2299",
+  "id": "57229ada-0acc-46fc-a64a-076a30d5b449",
   "prevId": "b0a690ff-6f99-4222-b7d6-1150ad225d59",
   "version": "7",
   "dialect": "postgresql",
@@ -514,7 +514,29 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "audit_document_idx": {
+          "name": "audit_document_idx",
+          "columns": [
+            {
+              "expression": "document_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "audit_event_document_id_document_id_fk": {
           "name": "audit_event_document_id_document_id_fk",
