@@ -6,7 +6,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { and, eq, gte, isNull, sql, type SQLWrapper } from "drizzle-orm";
+import { and, eq, gte, isNull, sql } from "drizzle-orm";
 import { fromNodeHeaders } from "better-auth/node";
 import { symmetricDecrypt } from "better-auth/crypto";
 import { auth } from "./auth.js";
@@ -17,6 +17,7 @@ import { twoFactor } from "./account-security-schema.js";
 import { signerVerifications } from "./signer-verification-schema.js";
 import { sha256 } from "./storage.js";
 import { mailConfigured, sendSecurityMail } from "./mail.js";
+import { mailboxOf } from "./mailbox.js";
 import { emailHtml } from "./email-design.js";
 
 export type VerificationContext = {
@@ -142,12 +143,6 @@ async function lockContext(
   if (context.purpose === "record" && invitation.state !== "signed")
     fail(403, "Only a participant who signed can access this signing record.");
 }
-/**
- * One mailbox, however the address was typed: letter case and a "+tag" do not
- * change where mail arrives. Only for counting; a proof keeps its own address.
- */
-const mailboxOf = (address: SQLWrapper | string) =>
-  sql`regexp_replace(lower(${address}), '[+][^@]*@', '@')`;
 /**
  * What this mailbox used up in the last hour and day. Holds a lock on the
  * mailbox until the transaction ends, so that requests in parallel, also for

@@ -4,6 +4,11 @@ import { db } from "./db.js";
 import { audit, documents, invitations, user } from "./schema.js";
 import { config, emailEnabled } from "./config.js";
 import { sendSecurityMail } from "./mail.js";
+import {
+  DAILY_EMAILS_USED_UP,
+  maySendSigningEmail,
+} from "./signing-mail-limit.js";
+import { nameInMail } from "./single-line.js";
 import { emailHtml } from "./email-design.js";
 import { signingLinkText } from "./signing-link.js";
 
@@ -86,9 +91,11 @@ async function send(
   mail: { to: string; subject: string; text: string; html: string },
   label: string,
   events: { sent: string; failed: string },
+  allowed = true,
 ) {
   let event = events.sent;
   try {
+    if (!allowed) throw new Error(DAILY_EMAILS_USED_UP);
     await sendSecurityMail({ ...mail, label });
   } catch {
     event = events.failed;
@@ -161,9 +168,14 @@ export async function processSigningReminders(): Promise<void> {
       if (!claimed) continue;
       await send(
         claimed,
-        reminderMail(claimed, document.name, owner.name),
+        reminderMail(
+          claimed,
+          document.name,
+          nameInMail(owner.name, "The sender"),
+        ),
         "Signing reminder",
         { sent: "reminder_sent", failed: "reminder_failed" },
+        await maySendSigningEmail(owner.id, claimed.email),
       );
     } else {
       const claimed = await claim(

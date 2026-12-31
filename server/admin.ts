@@ -21,7 +21,7 @@ import {
   documents,
   user,
 } from "./schema.js";
-import { personName } from "./single-line.js";
+import { nameInMail, personName } from "./single-line.js";
 import { loadFile, seal, sha256, unseal } from "./storage.js";
 import type { CurrentUser, UserRole } from "../shared/admin-types.js";
 import type { DateStyle } from "../shared/place-date.js";
@@ -156,8 +156,9 @@ async function invitationForToken(req: FastifyRequest, reader: Reader = db) {
 }
 function emailPreview(
   invitation: typeof accountInvitations.$inferSelect,
-  sender: string,
+  senderName: string,
 ) {
+  const sender = nameInMail(senderName, "An administrator");
   const url = `${config.APP_URL}/join/${unseal(invitation.sealedToken)}`;
   const body = `Hello ${invitation.name},\n\n${sender} has invited you to join PaperSign as ${invitation.role === "admin" ? "an Admin" : "a User"}.\n\nCreate your account using your private invitation link:\n${url}\n\nThis link expires on ${invitation.expiresAt.toISOString().slice(0, 10)}. If you already have an account with this email address, sign in before accepting.\n\nPaperSign`;
   return {

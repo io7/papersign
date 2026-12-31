@@ -1454,6 +1454,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "code_attempts": {
+          "name": "code_attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "user_id": {
           "name": "user_id",
           "type": "text",

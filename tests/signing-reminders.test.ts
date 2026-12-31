@@ -5,6 +5,7 @@ import { db, pool } from "../server/db.js";
 import { config } from "../server/config.js";
 import { audit, documents, invitations, user } from "../server/schema.js";
 import { removeFile, seal, sha256, storeFile } from "../server/storage.js";
+import { DAILY_EMAILS_PER_SIGNER } from "../server/signing-mail-limit.js";
 import { processSigningReminders } from "../server/signing-reminders.js";
 import { samplePdf } from "./fixtures.js";
 import { latestTestMail, waitForTestMail } from "./helpers/test-mail.js";
@@ -123,6 +124,34 @@ describe("Signing reminders and expiry notices", () => {
         expiresAt: rows[0].row.expiresAt.toISOString(),
       },
     ]);
+  });
+
+  it("sends no reminder to somebody who had today's emails, and does not try again", async () => {
+    const email = `reminder-limit-${unique}@example.invalid`;
+    const { id, rows } = await signingRequest(`Limit ${unique}.pdf`, [
+      { name: "Jordan Lee", email, expiresInMs: 20 * 86400_000 },
+    ]);
+    const invitationId = rows[0].row.id;
+    await db.insert(audit).values(
+      Array.from({ length: DAILY_EMAILS_PER_SIGNER }, () => ({
+        id: randomUUID(),
+        documentId: id,
+        actor: ownerId,
+        event: "invitation_email_accepted",
+        details: { invitationId },
+      })),
+    );
+    // Into the reminder window only now: a local worker looks at it as well.
+    await db
+      .update(invitations)
+      .set({ expiresAt: new Date(Date.now() + 86400_000) })
+      .where(eq(invitations.id, invitationId));
+    const mailStart = Date.now();
+    await processSigningReminders();
+    await processSigningReminders();
+    expect(await history(id, "reminder_failed")).toHaveLength(1);
+    expect(await history(id, "reminder_sent")).toHaveLength(0);
+    expect(await latestTestMail(email, "Reminder", mailStart)).toBeUndefined();
   });
 
   it("tells the owner once when the current signer's link expires", async () => {

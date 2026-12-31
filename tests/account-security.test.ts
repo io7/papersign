@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createHmac, randomUUID } from "node:crypto";
-import { and, eq, inArray, like } from "drizzle-orm";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 import Fastify from "fastify";
 
 const mailbox = vi.hoisted(() => ({
@@ -24,7 +24,10 @@ import {
   passwordAttempts,
   twoFactor,
 } from "../server/account-security-schema.js";
-import { PASSWORD_ATTEMPTS } from "../server/password-attempts.js";
+import {
+  PASSWORD_ATTEMPTS,
+  takePasswordAttempt,
+} from "../server/password-attempts.js";
 import { user, verification } from "../server/schema.js";
 import {
   registerAccountSecurityRoutes,
@@ -722,6 +725,44 @@ describe("Limits on guessing", () => {
     ).toBe(200);
     expect((await signIn(account.email, newPassword)).status).toBe(200);
   });
+  it("does not start again after a request that Better Auth refuses", async () => {
+    const account = await createAccount();
+    const attempt = (body: object) =>
+      new Browser().request("/sign-in/email", {
+        email: account.email,
+        password: "Wrong-password-1!",
+        ...body,
+      });
+    for (let i = 0; i < 5; i++) await attempt({});
+    expect((await attempt({ rememberMe: "x" })).status).toBe(400);
+    for (let i = 0; i < 4; i++) expect((await attempt({})).status).toBe(401);
+    expect((await attempt({})).status).toBe(429);
+  });
+  it("waits 15 minutes from the last attempt", async () => {
+    const check = { email: `${randomUUID()}@example.test` };
+    for (let i = 0; i < 9; i++) await takePasswordAttempt(check);
+    const row = eq(
+      passwordAttempts.addressHash,
+      createHash("sha256")
+        .update(JSON.stringify([check.email, ""]))
+        .digest("hex"),
+    );
+    await db
+      .update(passwordAttempts)
+      .set({
+        expiresAt: sql`${passwordAttempts.expiresAt} - interval '14 minutes'`,
+      })
+      .where(row);
+    expect(await takePasswordAttempt(check)).toBe(true);
+    expect(await takePasswordAttempt(check)).toBe(false);
+    const [{ left }] = await db
+      .select({
+        left: sql<number>`extract(epoch from ${passwordAttempts.expiresAt} - now())::int`,
+      })
+      .from(passwordAttempts)
+      .where(row);
+    expect(left).toBeGreaterThan(14 * 60);
+  });
   it("does not let somebody else's wrong passwords keep out a remembered browser", async () => {
     const account = await createAccount();
     const setup = await enroll(account.browser);
@@ -802,11 +843,15 @@ describe("Limits on guessing", () => {
     expect((await enter(totp(setup.totpURI))).status).toBe(200);
     for (let i = 0; i < 5; i++) await enter(wrong(totp(setup.totpURI)));
     expect(await browser.session()).toBeNull();
-    for (let i = 6; i <= 10; i++) {
-      await again();
-      expect((await enter(wrong(totp(setup.totpURI)))).status).toBe(401);
-      expect(await browser.session()).toBeNull();
-    }
+    // A new session has five of its own, and no more when they come at once.
+    await again();
+    expect((await enter(wrong(totp(setup.totpURI)))).status).toBe(401);
+    expect(await browser.session()).toBeTruthy();
+    const answers = await Promise.all(
+      Array.from({ length: 8 }, () => enter(wrong(totp(setup.totpURI)))),
+    );
+    expect(answers.filter((r) => r.status === 401)).toHaveLength(4);
+    expect(await browser.session()).toBeNull();
     await again();
     expect((await enter(totp(setup.totpURI))).status).toBe(429);
     // The wait is over.

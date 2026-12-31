@@ -1,5 +1,5 @@
 import { betterAuth, type BetterAuthPlugin } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, isAPIError, createAuthMiddleware } from "better-auth/api";
 import { twoFactor as twoFactorPlugin } from "better-auth/plugins";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { and, eq, gt, gte, isNull, like, lte, ne, or, sql } from "drizzle-orm";
@@ -105,8 +105,17 @@ async function rememberedBrowser(
 const CODES_PER_SESSION = 5;
 const CODES_BEFORE_LOCK = 10;
 const CODE_LOCK_MINUTES = 15;
-const sessionCodes = new WeakMap<object, { token: string; tries: number }>();
-/** Counts a code before it is checked. Undefined means the account has to wait. */
+const sessionCodes = new WeakMap<object, { token: string; last: boolean }>();
+/** Counts a code in its session before it is checked. */
+async function takeSessionCode(token: string) {
+  const [row] = await db
+    .update(schema.session)
+    .set({ codeAttempts: sql`${schema.session.codeAttempts} + 1` })
+    .where(eq(schema.session.token, token))
+    .returning({ tries: schema.session.codeAttempts });
+  return row?.tries ?? Infinity;
+}
+/** Counts it for the account as well. False means the account has to wait. */
 async function takeCodeAttempt(userId: string) {
   const tries = sql`case when ${twoFactor.lockedUntil} <= now() then 1 else ${twoFactor.failedVerificationCount} + 1 end`;
   const [row] = await db
@@ -124,8 +133,8 @@ async function takeCodeAttempt(userId: string) {
         ),
       ),
     )
-    .returning({ tries: twoFactor.failedVerificationCount });
-  return row?.tries;
+    .returning({ id: twoFactor.id });
+  return Boolean(row);
 }
 const signInStarts = new WeakMap<object, { startedAt: Date; until?: Date }>();
 // Requests that confirm a newly set-up authenticator.
@@ -413,31 +422,39 @@ export const auth = betterAuth({
         throw new APIError("BAD_REQUEST", {
           message: "Only an authenticator code can remember this browser.",
         });
-      if (verifiedFactorPaths.has(ctx.path) && ctx.request) {
-        const active = await ctx.context.internalAdapter.findSession(
+      // Better Auth still finds a session that has ended.
+      const currentSession = async () => {
+        const found = await ctx.context.internalAdapter.findSession(
           (await ctx.getSignedCookie(
             ctx.context.authCookies.sessionToken.name,
             ctx.context.secret,
           )) || "",
         );
+        return found && found.session.expiresAt > new Date() ? found : null;
+      };
+      if (verifiedFactorPaths.has(ctx.path) && ctx.request) {
+        const active = await currentSession();
         if (active && !active.user.twoFactorEnabled)
           enrollments.add(ctx.request);
         else if (active) {
-          const tries = await takeCodeAttempt(active.user.id);
-          if (tries === undefined)
+          const { token } = active.session;
+          const tries = await takeSessionCode(token);
+          if (tries > CODES_PER_SESSION)
+            throw new APIError("TOO_MANY_REQUESTS", {
+              message: "Too many wrong codes. Sign in again.",
+            });
+          if (!(await takeCodeAttempt(active.user.id)))
             throw new APIError("TOO_MANY_REQUESTS", {
               message: `Too many wrong codes. Wait ${CODE_LOCK_MINUTES} minutes and try again.`,
             });
-          sessionCodes.set(ctx.request, { token: active.session.token, tries });
+          sessionCodes.set(ctx.request, {
+            token,
+            last: tries === CODES_PER_SESSION,
+          });
         }
       }
       if (sensitiveFactorPaths.has(ctx.path)) {
-        const active = await ctx.context.internalAdapter.findSession(
-          (await ctx.getSignedCookie(
-            ctx.context.authCookies.sessionToken.name,
-            ctx.context.secret,
-          )) || "",
-        );
+        const active = await currentSession();
         if (
           active?.user.twoFactorEnabled &&
           !(active.session as { mfaVerified?: boolean }).mfaVerified
@@ -460,14 +477,7 @@ export const auth = betterAuth({
         const email =
           ctx.path === "/sign-in/email"
             ? ctx.body.email
-            : (
-                await ctx.context.internalAdapter.findSession(
-                  (await ctx.getSignedCookie(
-                    ctx.context.authCookies.sessionToken.name,
-                    ctx.context.secret,
-                  )) || "",
-                )
-              )?.user.email;
+            : (await currentSession())?.user.email;
         if (typeof email === "string") {
           const remembered = ctx.context.createAuthCookie("trust_device");
           const check = {
@@ -486,13 +496,14 @@ export const auth = betterAuth({
       }
     }),
     after: createAuthMiddleware(async (ctx) => {
-      const failed = ctx.context.returned instanceof APIError;
+      // Also for a request that was refused before the password was checked.
+      const failed = isAPIError(ctx.context.returned);
       const checked = ctx.request && passwordChecks.get(ctx.request);
       if (checked && !failed) await clearPasswordAttempts(checked);
       const code = ctx.request && sessionCodes.get(ctx.request);
       // Somebody who holds the session but not the authenticator does not get to
       // keep guessing in it.
-      if (code && failed && code.tries >= CODES_PER_SESSION)
+      if (code?.last && failed)
         await db
           .delete(schema.session)
           .where(eq(schema.session.token, code.token));
@@ -515,6 +526,7 @@ export const auth = betterAuth({
         .update(schema.session)
         .set({
           mfaVerified: true,
+          codeAttempts: 0,
           // A recovery code used later does not undo the authenticator.
           mfaMethod:
             ctx.path === AUTHENTICATOR_PATH

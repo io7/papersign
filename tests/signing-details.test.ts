@@ -25,7 +25,7 @@ import {
   DAILY_EMAILS_PER_SIGNER,
   maySendSigningEmail,
 } from "../server/signing-mail-limit.js";
-import { personName } from "../server/single-line.js";
+import { nameInMail, personName } from "../server/single-line.js";
 import { normalizeSignature } from "../server/storage.js";
 // @ts-expect-error the client is plain JavaScript
 import { signerLine } from "../client/format.mjs";
@@ -85,6 +85,10 @@ describe("The daily limit on emails to signers", () => {
     expect(await maySendSigningEmail(ownerId, signer.email.toUpperCase())).toBe(
       false,
     );
+    // The same mailbox under another name.
+    expect(
+      await maySendSigningEmail(ownerId, signer.email.replace("@", "+x@")),
+    ).toBe(false);
     expect(await maySendSigningEmail(ownerId, "other@example.test")).toBe(true);
     expect(await maySendSigningEmail(randomUUID(), signer.email)).toBe(true);
     const mail = await browser.request(
@@ -97,6 +101,14 @@ describe("The daily limit on emails to signers", () => {
     );
     expect(refused.statusCode, refused.body).toBe(429);
     expect(refused.json().message).toContain("Copy the signing link");
+    // A renewed link is still made, for the owner to pass on.
+    const renewed = await browser.request(
+      `/documents/${document.id}/invitations/${signer.id}/reissue`,
+      { revision: document.revision },
+    );
+    expect(renewed.statusCode, renewed.body).toBe(200);
+    expect(renewed.json()).toMatchObject({ invitationEmail: "failed" });
+    expect(renewed.json().url).toContain("/sign/");
     expect(sent).toHaveLength(before);
     await db
       .update(audit)
@@ -174,10 +186,7 @@ describe("A stored signature", () => {
     ]) {
       const url = (bytes: Buffer) =>
         `data:image/png;base64,${bytes.toString("base64")}`;
-      // Scaling leaves faint edges, which the second time cuts off.
-      const first = await normalizeSignature(
-        url((await normalizeSignature(url(image))).bytes),
-      );
+      const first = await normalizeSignature(url(image));
       const second = await normalizeSignature(url(first.bytes));
       expect([second.width, second.height]).toEqual([
         first.width,
@@ -197,6 +206,7 @@ describe("The name of a person", () => {
       "Win a prize https://example.test/x",
       "Go to www.example.test",
       "Open example.test/login now",
+      "Open example1.test/login now",
       "Mail me@example.test",
     ])
       expect(personName.safeParse(name).success, name).toBe(false);
@@ -206,8 +216,15 @@ describe("The name of a person", () => {
       "Åse Ødegård-O’Neil",
       "Eksempel.no AS",
       "Ola Nordmann c/o Firma AS",
-    ])
+    ]) {
       expect(personName.safeParse(name).success, name).toBe(true);
+      expect(nameInMail(name, "The sender")).toBe(name);
+    }
+    // An account can have such a name from before the rule.
+    expect(nameInMail("Win https://example.test/x", "The sender")).toBe(
+      "The sender",
+    );
+    expect(nameInMail(undefined, "The sender")).toBe("The sender");
   });
 });
 

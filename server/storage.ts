@@ -92,10 +92,11 @@ export async function normalizeSignature(data: string) {
       new Error("The signature is blank. Draw or upload a visible signature."),
       { statusCode: 400 },
     );
-  const clipped = await sharp(pixels, {
-    raw: { width: info.width, height: info.height, channels: 4 },
+  const raw = (width: number, height: number) => ({
+    raw: { width, height, channels: 4 as const },
     limitInputPixels: MAX_SIGNATURE_PIXELS,
-  })
+  });
+  const scaled = await sharp(pixels, raw(info.width, info.height))
     .extract(ink)
     .resize({
       width: SIGNATURE_MAX_WIDTH,
@@ -103,6 +104,21 @@ export async function normalizeSignature(data: string) {
       fit: "inside",
       withoutEnlargement: true,
     })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  // Scaling leaves faint edges. They go as well, so that a stored signature
+  // stays the same when it is stored again.
+  const { width, height } = scaled.info;
+  removeWhiteBackground(scaled.data);
+  const clipped = await sharp(scaled.data, raw(width, height))
+    .extract(
+      inkBounds(scaled.data, width, height) ?? {
+        left: 0,
+        top: 0,
+        width,
+        height,
+      },
+    )
     .extend({
       top: SIGNATURE_MARGIN,
       bottom: SIGNATURE_MARGIN,

@@ -108,6 +108,11 @@ defineExpose({ open });
         @update:page-index="page = $event"
         @review-state="reviewState"
       />
+      <p class="hint">
+        Your signature and acceptance time will be recorded. When signing has
+        finished, everyone who signed can download the signing record. It holds
+        the name, email address, signature and signing time of each signer.
+      </p>
       <label class="checkbox consent"
         ><input v-model="consent" type="checkbox" :disabled="!ready" />{{
           review.consent.text

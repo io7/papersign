@@ -116,6 +116,8 @@ export const session = pgTable(
     // What confirmed it: "authenticator" or "recovery-code". Empty for sessions
     // from before this was kept.
     mfaMethod: text("mfa_method"),
+    // Codes entered since the last right one.
+    codeAttempts: integer("code_attempts").notNull().default(0),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),

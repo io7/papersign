@@ -78,7 +78,7 @@ import {
   type PlaceDateSettings,
 } from "../shared/place-date.js";
 import { signingSummaries, type SummaryRequest } from "./signing-summary.js";
-import { personName, singleLineText } from "./single-line.js";
+import { nameInMail, personName, singleLineText } from "./single-line.js";
 import {
   DAILY_EMAILS_USED_UP,
   maySendSigningEmail,
@@ -475,9 +475,10 @@ function signedLayers(invitation: InvitationRow): FrozenPlacement[] {
 function mailPreview(
   invitation: InvitationRow,
   doc: typeof documents.$inferSelect,
-  senderName: string,
+  owner: string,
   recipients: InvitationRow[],
 ) {
+  const senderName = nameInMail(owner, "The sender");
   const link = signingLinkText(invitation);
   const turn = signingProgress(invitation, recipients).canSign
     ? "You can sign it now."
@@ -498,8 +499,9 @@ function mailPreview(
 function turnMail(
   invitation: InvitationRow,
   doc: typeof documents.$inferSelect,
-  senderName: string,
+  owner: string,
 ) {
+  const senderName = nameInMail(owner, "the sender");
   const link = signingLinkText(invitation);
   const body = `Hello ${invitation.name},\n\nThe earlier signers have finished, so you can now sign “${doc.name}” from ${senderName}.\n\n${link.text}`;
   return {

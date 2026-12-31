@@ -1,6 +1,7 @@
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { config } from "./config.js";
 import { db } from "./db.js";
+import { mailboxOf } from "./mailbox.js";
 import { audit, documents, invitations } from "./schema.js";
 
 /** Emails one account can have sent to the same signer in 24 hours. */
@@ -21,7 +22,7 @@ export async function maySendSigningEmail(ownerId: string, email: string) {
   const [sent] = await db
     .select({
       all: sql<number>`count(*)::int`,
-      toSigner: sql<number>`count(*) filter (where lower(${invitations.email}) = ${email.toLowerCase()})::int`,
+      toSigner: sql<number>`count(*) filter (where ${mailboxOf(invitations.email)} = ${mailboxOf(email)})::int`,
     })
     .from(audit)
     .innerJoin(documents, eq(documents.id, audit.documentId))

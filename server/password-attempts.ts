@@ -23,8 +23,8 @@ const digest = ({ email, browser }: PasswordCheck) =>
 /**
  * Counts an attempt before the password is checked, so that parallel requests
  * cannot get more of them. False means wait. The count is stored: it holds for
- * every network address and survives a restart. The right password or a password
- * reset clears it.
+ * every network address and survives a restart. The last attempt starts the wait
+ * anew. The right password or a password reset clears the count.
  */
 export async function takePasswordAttempt(check: PasswordCheck) {
   const ends = sql`now() + ${PASSWORD_WAIT_MINUTES} * interval '1 minute'`;
@@ -38,7 +38,7 @@ export async function takePasswordAttempt(check: PasswordCheck) {
       target: passwordAttempts.addressHash,
       set: {
         attempts: sql`case when ${passwordAttempts.expiresAt} <= now() then 1 else ${passwordAttempts.attempts} + 1 end`,
-        expiresAt: sql`case when ${passwordAttempts.expiresAt} <= now() then ${ends} else ${passwordAttempts.expiresAt} end`,
+        expiresAt: sql`case when ${passwordAttempts.expiresAt} <= now() or ${passwordAttempts.attempts} + 1 = ${PASSWORD_ATTEMPTS} then ${ends} else ${passwordAttempts.expiresAt} end`,
       },
     })
     .returning({ attempts: passwordAttempts.attempts });

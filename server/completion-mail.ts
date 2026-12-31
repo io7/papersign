@@ -4,6 +4,7 @@ import { db } from "./db.js";
 import { audit, documents, invitations, user } from "./schema.js";
 import { config, emailEnabled } from "./config.js";
 import { sendSecurityMail } from "./mail.js";
+import { nameInMail } from "./single-line.js";
 import { emailHtml } from "./email-design.js";
 import { unseal } from "./storage.js";
 
@@ -172,7 +173,7 @@ export async function emailCompletion(documentId: string): Promise<void> {
       url: `${config.APP_URL}/sign/${unseal(signer.sealedToken)}`,
     });
   }
-  const ownerName = owner?.name ?? "the sender";
+  const ownerName = nameInMail(owner?.name, "the sender");
   for (const recipient of recipients) {
     let event = "completion_email_sent";
     try {
