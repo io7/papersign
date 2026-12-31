@@ -29,6 +29,7 @@ import {
   invitations,
   signatures,
   signerVerifications,
+  session,
   user,
 } from "../server/schema.js";
 import { removeFile, seal, sha256, storeFile } from "../server/storage.js";
@@ -933,6 +934,30 @@ describe("Account holders prove the invited address with their authenticator", (
         )
       ).statusCode,
     ).toBe(403);
+  });
+  it("does not record a session that a recovery code confirmed as the authenticator", async () => {
+    const f = await fixture(),
+      account = await signerAccount(f.email);
+    const proceed = () =>
+      account.browser.request(`/sign/${f.token}/verification/account`, {
+        revision: f.revision,
+      });
+    // Null: a session from before the method was kept.
+    for (const mfaMethod of ["recovery-code", null]) {
+      await db
+        .update(session)
+        .set({ mfaMethod })
+        .where(eq(session.userId, account.id));
+      expect(
+        (await account.browser.request(`/sign/${f.token}`)).json().verification,
+      ).toMatchObject({ accountSession: false, authenticatorAvailable: true });
+      expect((await proceed()).statusCode).toBe(403);
+    }
+    await db
+      .update(session)
+      .set({ mfaMethod: "authenticator" })
+      .where(eq(session.userId, account.id));
+    expect((await proceed()).statusCode).toBe(200);
   });
   it("opens the signing record with that session too, without an email code", async () => {
     const f = await fixture(),

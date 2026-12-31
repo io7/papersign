@@ -113,6 +113,9 @@ export const session = pgTable(
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
     mfaVerified: boolean("mfa_verified").notNull().default(false),
+    // What confirmed it: "authenticator" or "recovery-code". Empty for sessions
+    // from before this was kept.
+    mfaMethod: text("mfa_method"),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
@@ -286,4 +289,4 @@ export {
   evidenceSignatures,
 } from "./evidence-schema.js";
 export { signerVerifications } from "./signer-verification-schema.js";
-export { twoFactor } from "./account-security-schema.js";
+export { passwordAttempts, twoFactor } from "./account-security-schema.js";
