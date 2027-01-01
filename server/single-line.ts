@@ -17,6 +17,8 @@ export const singleLine = (value: string) =>
  */
 export const singleLineText = (max: number) =>
   z.string().transform(singleLine).pipe(z.string().max(max));
+/** What a document is called when its file has no usable name. */
+export const UNNAMED_DOCUMENT = "Document.pdf";
 // A name goes into emails to people the sender chooses, so it carries no link or
 // address. A company name such as Example.no is fine.
 const linkLike = /:\/\/|\bwww\.|[\p{L}\p{N}]\.\p{L}{2,}\/|@/iu;
@@ -35,3 +37,11 @@ export const personName = singleLineText(100).pipe(
  */
 export const nameInMail = (name: string | undefined, otherwise: string) =>
   personName.safeParse(name).data ?? otherwise;
+/**
+ * The name of a document in an email to somebody else. The sender chooses it with
+ * the file, so a name with a web address or an email address stays out.
+ */
+export const documentNameInMail = (name: string) => {
+  const line = singleLine(name);
+  return !line || linkLike.test(line) ? UNNAMED_DOCUMENT : line;
+};

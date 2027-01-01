@@ -8,10 +8,14 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import sharp from "sharp";
-const sent = vi.hoisted(() => [] as { to: string; text: string }[]);
+type Mail = { to: string; subject: string; text: string; html: string };
+const sent = vi.hoisted(() => [] as Mail[]);
+const delivery = vi.hoisted(() => ({ fails: false }));
 vi.mock("../server/mail.js", () => ({
   mailConfigured: () => true,
-  sendSecurityMail: async (mail: { to: string; text: string }) => {
+  sendSecurityMail: async (mail: Mail) => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    if (delivery.fails) throw new Error("No connection");
     sent.push(mail);
   },
 }));
@@ -24,8 +28,13 @@ import { audit, documents, invitations } from "../server/schema.js";
 import {
   DAILY_EMAILS_PER_SIGNER,
   maySendSigningEmail,
+  sendSigningEmail,
 } from "../server/signing-mail-limit.js";
-import { nameInMail, personName } from "../server/single-line.js";
+import {
+  documentNameInMail,
+  nameInMail,
+  personName,
+} from "../server/single-line.js";
 import { normalizeSignature } from "../server/storage.js";
 // @ts-expect-error the client is plain JavaScript
 import { signerLine } from "../client/format.mjs";
@@ -126,6 +135,62 @@ describe("The daily limit on emails to signers", () => {
     expect(await maySendSigningEmail(ownerId, "new@example.test")).toBe(false);
     config.DAILY_SIGNING_EMAILS = dailyEmails;
   });
+  const send = (documentId: string, signer: { id: string; email: string }) =>
+    sendSigningEmail(
+      ownerId,
+      { to: signer.email, subject: "Sign", text: "Sign", html: "Sign" },
+      {
+        documentId,
+        actor: ownerId,
+        sent: "invitation_email_accepted",
+        failed: "invitation_email_failed",
+        details: { invitationId: signer.id },
+      },
+    );
+  const events = async (documentId: string) =>
+    (
+      await db
+        .select({ event: audit.event })
+        .from(audit)
+        .where(eq(audit.documentId, documentId))
+    ).map((row) => row.event);
+  it("holds for requests at the same time", async () => {
+    const document = await fixtures.document(ownerId, { status: "awaiting" });
+    const signer = await signerOf(document.id);
+    const before = sent.length;
+    const results = await Promise.allSettled(
+      Array.from({ length: DAILY_EMAILS_PER_SIGNER + 5 }, () =>
+        send(document.id, signer),
+      ),
+    );
+    expect(sent).toHaveLength(before + DAILY_EMAILS_PER_SIGNER);
+    const refused = results.filter((result) => result.status === "rejected");
+    expect(refused).toHaveLength(5);
+    for (const { reason } of refused)
+      expect(reason).toMatchObject({ statusCode: 429, publicError: true });
+    const history = await events(document.id);
+    expect(
+      history.filter((event) => event === "invitation_email_failed"),
+    ).toHaveLength(5);
+    await db.delete(audit).where(eq(audit.documentId, document.id));
+  });
+  it("does not count an email that could not be sent", async () => {
+    const document = await fixtures.document(ownerId, { status: "awaiting" });
+    const signer = await signerOf(document.id);
+    delivery.fails = true;
+    try {
+      for (let i = 0; i < DAILY_EMAILS_PER_SIGNER + 1; i++)
+        await expect(send(document.id, signer)).rejects.toThrow(
+          "No connection",
+        );
+    } finally {
+      delivery.fails = false;
+    }
+    expect(new Set(await events(document.id))).toEqual(
+      new Set(["invitation_email_failed"]),
+    );
+    expect(await maySendSigningEmail(ownerId, signer.email)).toBe(true);
+  });
 });
 
 describe("The email that signing has finished", () => {
@@ -225,6 +290,32 @@ describe("The name of a person", () => {
       "The sender",
     );
     expect(nameInMail(undefined, "The sender")).toBe("The sender");
+  });
+  it("leaves the name of a file with an address in it out of emails", async () => {
+    for (const name of ["Agreement v1.2.pdf", "Example.no avtale æøå.pdf"])
+      expect(documentNameInMail(name)).toBe(name);
+    for (const name of [
+      "Verify at www.example.test.pdf",
+      "https://example.test.pdf",
+      "help@example.test.pdf",
+      "ww\u202ew.example.test/x.pdf",
+      "\u202e",
+    ])
+      expect(documentNameInMail(name)).toBe("Document.pdf");
+    expect(documentNameInMail("Lease\u2028\u202efdp.pdf")).toBe(
+      "Lease fdp.pdf",
+    );
+    const document = await fixtures.document(ownerId, {
+      status: "awaiting",
+      name: "Verify at www.example.test.pdf",
+    });
+    const signer = await fixtures.invitation(document.id, 1);
+    const mail = await browser.request(
+      `/documents/${document.id}/invitations/${signer.id}/email`,
+    );
+    expect(mail.statusCode, mail.body).toBe(200);
+    expect(mail.json().subject).toContain("invited you to sign Document.pdf");
+    expect(mail.body).not.toContain("www.example.test");
   });
 });
 
