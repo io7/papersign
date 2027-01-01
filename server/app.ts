@@ -487,7 +487,7 @@ function mailPreview(
   const turn = signingProgress(invitation, recipients).canSign
     ? "You can sign it now."
     : `You are signer ${invitation.signingOrder} in the signing order. Your turn opens once the earlier signers have finished${emailEnabled ? ", and PaperSign will email you when it does" : ""}.`;
-  const body = `Hello ${invitation.name},\n\n${senderName} has invited you to sign “${documentName}”. ${turn}\n\n${link.text}`;
+  const body = `Hello ${nameInMail(invitation.name, "there")},\n\n${senderName} has invited you to sign “${documentName}”. ${turn}\n\n${link.text}`;
   return {
     to: invitation.email,
     subject: `${senderName} invited you to sign ${documentName}`,
@@ -508,7 +508,7 @@ function turnMail(
   const senderName = nameInMail(owner, "the sender");
   const documentName = documentNameInMail(doc.name);
   const link = signingLinkText(invitation);
-  const body = `Hello ${invitation.name},\n\nThe earlier signers have finished, so you can now sign “${documentName}” from ${senderName}.\n\n${link.text}`;
+  const body = `Hello ${nameInMail(invitation.name, "there")},\n\nThe earlier signers have finished, so you can now sign “${documentName}” from ${senderName}.\n\n${link.text}`;
   return {
     to: invitation.email,
     subject: `Your turn to sign ${documentName}`,

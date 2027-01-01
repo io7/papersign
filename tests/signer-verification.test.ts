@@ -1,4 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
@@ -786,7 +794,12 @@ describe("Email codes are limited per mailbox, over all requests sent to it", ()
     expect((await send(next)).statusCode).toBe(200);
   });
 
-  it("sends at most 600 codes a day for all requests of one account", async () => {
+  it("limits the codes a day for all requests of one account", async () => {
+    const configured = config.DAILY_SIGNING_EMAILS;
+    onTestFinished(() => {
+      config.DAILY_SIGNING_EMAILS = configured;
+    });
+    config.DAILY_SIGNING_EMAILS = 5; // Never fewer than 600 codes.
     const earlier = await fixture();
     await sentEarlier(earlier, 599, 5 * 60);
     const sameAccount = [await fixture(), await fixture()];
@@ -807,6 +820,9 @@ describe("Email codes are limited per mailbox, over all requests sent to it", ()
       answers.find((answer) => answer.statusCode === 429)!.json().message,
     ).toContain("The sender's documents");
     expect((await send(await fixture())).statusCode, "other account").toBe(200);
+    config.DAILY_SIGNING_EMAILS = 201; // Three for each: 603, of which 600 are used.
+    const refused = sameAccount[answers.findIndex((a) => a.statusCode === 429)];
+    expect((await send(refused)).statusCode).toBe(200);
   });
 
   it("does not count the right codes as guesses", async () => {

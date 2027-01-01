@@ -22,7 +22,7 @@ export function reminderMail(
   ownerName: string,
 ) {
   const link = signingLinkText(invitation);
-  const text = `Hello ${invitation.name},\n\n${ownerName} is waiting for your signature on “${documentName}”.\n\n${link.text}`;
+  const text = `Hello ${nameInMail(invitation.name, "there")},\n\n${ownerName} is waiting for your signature on “${documentName}”.\n\n${link.text}`;
   return {
     to: invitation.email,
     subject: `Reminder: ${ownerName} is waiting for your signature on ${documentName}`,

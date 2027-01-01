@@ -160,7 +160,7 @@ async function emailRenewedLink(
     : "You can sign it now.";
   const sender = nameInMail(owner.name, "The sender");
   const name = documentNameInMail(document.name);
-  const text = `Hello ${invitation.name},\n\n${sender} has sent you a new link to sign “${name}”. The old link no longer works. ${turn}\n\n${link.text}`;
+  const text = `Hello ${nameInMail(invitation.name, "there")},\n\n${sender} has sent you a new link to sign “${name}”. The old link no longer works. ${turn}\n\n${link.text}`;
   try {
     await sendSigningEmail(
       owner.id,

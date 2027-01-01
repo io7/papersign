@@ -347,6 +347,8 @@ describe("The name of a person", () => {
       "Verify at www.example.test.pdf",
       "https://example.test.pdf",
       "help@example.test.pdf",
+      "help@team.123.example.pdf",
+      "Verify at w\u034fww.example.test.pdf",
       "Verify at w\u200bww.example.test.pdf",
       "Verify_www.example.test.pdf",
       "Verify at example.test?login=1.pdf",
@@ -368,6 +370,16 @@ describe("The name of a person", () => {
     expect(mail.statusCode, mail.body).toBe(200);
     expect(mail.json().subject).toContain("invited you to sign Document.pdf");
     expect(mail.body).not.toContain("www.example.test");
+    // An invitation from before the rule can have such a name.
+    await db
+      .update(invitations)
+      .set({ name: "See https://example.test/x" })
+      .where(eq(invitations.id, signer.id));
+    const older = await browser.request(
+      `/documents/${document.id}/invitations/${signer.id}/email`,
+    );
+    expect(older.json().body).toContain("Hello there,");
+    expect(older.body).not.toContain("example.test/x");
   });
 });
 
