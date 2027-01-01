@@ -78,7 +78,11 @@ import {
   type PlaceDateSettings,
 } from "../shared/place-date.js";
 import { signingSummaries, type SummaryRequest } from "./signing-summary.js";
-import { personName, singleLineText } from "./single-line.js";
+import { nameInMail, personName, singleLineText } from "./single-line.js";
+import {
+  DAILY_EMAILS_USED_UP,
+  maySendSigningEmail,
+} from "./signing-mail-limit.js";
 import { SIGNING_LINK_MS, signingLinkText } from "./signing-link.js";
 import { SIGNING_CONSENT } from "../shared/signing-consent.js";
 import {
@@ -168,6 +172,23 @@ const recipientTextFieldSchema = fieldSchema.safeExtend({
   fontSize: fontSizeSchema,
 });
 const pngSchema = z.string().max(3_000_000);
+// PaperSign uses none of these, so no script in a page can ask for them.
+const PERMISSIONS_POLICY = [
+  "accelerometer",
+  "browsing-topics",
+  "camera",
+  "display-capture",
+  "geolocation",
+  "gyroscope",
+  "magnetometer",
+  "microphone",
+  "midi",
+  "payment",
+  "serial",
+  "usb",
+]
+  .map((feature) => `${feature}=()`)
+  .join(", ");
 const fail = (statusCode: number, message: string): never => {
   throw Object.assign(new Error(message), { statusCode, publicError: true });
 };
@@ -454,9 +475,10 @@ function signedLayers(invitation: InvitationRow): FrozenPlacement[] {
 function mailPreview(
   invitation: InvitationRow,
   doc: typeof documents.$inferSelect,
-  senderName: string,
+  owner: string,
   recipients: InvitationRow[],
 ) {
+  const senderName = nameInMail(owner, "The sender");
   const link = signingLinkText(invitation);
   const turn = signingProgress(invitation, recipients).canSign
     ? "You can sign it now."
@@ -477,8 +499,9 @@ function mailPreview(
 function turnMail(
   invitation: InvitationRow,
   doc: typeof documents.$inferSelect,
-  senderName: string,
+  owner: string,
 ) {
+  const senderName = nameInMail(owner, "the sender");
   const link = signingLinkText(invitation);
   const body = `Hello ${invitation.name},\n\nThe earlier signers have finished, so you can now sign “${doc.name}” from ${senderName}.\n\n${link.text}`;
   return {
@@ -612,6 +635,8 @@ async function emailNewTurns(
   for (const invitation of due) {
     let event = "turn_email_sent";
     try {
+      if (!(await maySendSigningEmail(doc.userId, invitation.email)))
+        throw new Error(DAILY_EMAILS_USED_UP);
       await sendSecurityMail({
         ...turnMail(invitation, doc, owner?.name ?? "The sender"),
         label: "Turn-to-sign email",
@@ -657,6 +682,8 @@ async function emailFirstSigners(
     const mail = mailPreview(invitation, doc, owner.name, created);
     let event = "invitation_email_accepted";
     try {
+      if (!(await maySendSigningEmail(owner.id, invitation.email)))
+        throw new Error(DAILY_EMAILS_USED_UP);
       await sendSecurityMail({
         to: mail.to,
         subject: mail.subject,
@@ -758,7 +785,11 @@ export async function buildApp() {
       },
     },
     referrerPolicy: { policy: "no-referrer" },
-    crossOriginEmbedderPolicy: false,
+    // Everything a page loads comes from PaperSign itself.
+    crossOriginEmbedderPolicy: { policy: "require-corp" },
+  });
+  app.addHook("onSend", async (_req, reply) => {
+    reply.header("Permissions-Policy", PERMISSIONS_POLICY);
   });
   await app.register(rateLimit, {
     max: 180,
@@ -816,6 +847,16 @@ export async function buildApp() {
     return reply
       .status(500)
       .send({ message: "Something went wrong. Try again in a moment." });
+  });
+  app.get("/.well-known/security.txt", async (_req, reply) => {
+    if (!config.SECURITY_CONTACT) fail(404, "Not found.");
+    // RFC 9116 asks for an end date. This text is made anew for each request.
+    const expires = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000);
+    return reply
+      .type("text/plain; charset=utf-8")
+      .send(
+        `Contact: ${config.SECURITY_CONTACT}\nExpires: ${expires.toISOString()}\nCanonical: ${config.APP_URL}/.well-known/security.txt\n`,
+      );
   });
   app.get("/api/health", async () => {
     await db.execute(sql`select 1`);
@@ -1679,6 +1720,8 @@ export async function buildApp() {
       );
       if (sha256(JSON.stringify(preview)) !== body.previewHash)
         fail(409, "The invitation changed. Review the email again.");
+      if (!(await maySendSigningEmail(u.id, invitation!.email)))
+        fail(429, DAILY_EMAILS_USED_UP);
       await sendSecurityMail({
         to: preview.to,
         subject: preview.subject,

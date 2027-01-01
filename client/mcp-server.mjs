@@ -1,6 +1,7 @@
 // PaperSign MCP tools. A request can only be created from a plan made in the
 // same session, so what is sent is exactly what was previewed.
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -103,7 +104,7 @@ const documentId = z.string().uuid().describe("PaperSign document id.");
 const text = (value) => ({ content: [{ type: "text", text: value }] });
 
 export function createPaperSignServer({ baseUrl, key } = {}) {
-  const server = new McpServer({ name: "papersign", version: "0.9.1" });
+  const server = new McpServer({ name: "papersign", version: "0.9.2" });
   const plans = new Map();
   let api;
   async function client() {
@@ -403,7 +404,7 @@ export function createPaperSignServer({ baseUrl, key } = {}) {
     {
       title: "Download the completed record",
       description:
-        "Save the completed, signed PDF (and optionally the evidence package) to local files.",
+        "Save the completed, signed PDF (and optionally the evidence package) to new local files. An existing file is never replaced.",
       inputSchema: {
         document_id: documentId,
         output_path: z.string().describe("Absolute path for the signed PDF."),
@@ -422,6 +423,14 @@ export function createPaperSignServer({ baseUrl, key } = {}) {
       for (const path of [output_path, evidence_path].filter(Boolean))
         if (!isAbsolute(path))
           throw new Error("Output paths must be absolute.");
+      const paths = [output_path, evidence_path].filter(Boolean);
+      if (new Set(paths).size !== paths.length)
+        throw new Error("Give each file a path of its own.");
+      for (const path of paths)
+        if (existsSync(path))
+          throw new Error(
+            `${path} exists already. Choose another path, or ask the user to move the file.`,
+          );
       const papersign = await client();
       const record = await papersign.record(document_id);
       if (record.state !== "ready")
@@ -429,10 +438,15 @@ export function createPaperSignServer({ baseUrl, key } = {}) {
           record.message ??
             `The completed record is ${record.state}, not ready yet.`,
         );
-      await writeFile(output_path, await papersign.recordPdf(document_id));
+      // "wx" also refuses a file that appeared meanwhile.
+      await writeFile(output_path, await papersign.recordPdf(document_id), {
+        flag: "wx",
+      });
       const saved = [`Saved ${output_path}`];
       if (evidence_path) {
-        await writeFile(evidence_path, await papersign.evidence(document_id));
+        await writeFile(evidence_path, await papersign.evidence(document_id), {
+          flag: "wx",
+        });
         saved.push(`Saved ${evidence_path}`);
       }
       return text(saved.join("\n"));

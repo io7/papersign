@@ -1,8 +1,8 @@
 import { betterAuth, type BetterAuthPlugin } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, isAPIError, createAuthMiddleware } from "better-auth/api";
 import { twoFactor as twoFactorPlugin } from "better-auth/plugins";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
-import { and, eq, gt, gte, like, ne, sql } from "drizzle-orm";
+import { and, eq, gt, gte, isNull, like, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "./db.js";
 import * as schema from "./schema.js";
 import { twoFactor } from "./account-security-schema.js";
@@ -11,12 +11,23 @@ import { mailConfigured, sendSecurityMail } from "./mail.js";
 import { reportError } from "./alerts.js";
 import { emailHtml, type EmailDesign } from "./email-design.js";
 import { personName } from "./single-line.js";
+import {
+  clearPasswordAttempts,
+  PASSWORD_WAIT_MINUTES,
+  type PasswordCheck,
+  takePasswordAttempt,
+} from "./password-attempts.js";
 
+const AUTHENTICATOR_PATH = "/two-factor/verify-totp";
 const verifiedFactorPaths = new Set([
-  "/two-factor/verify-totp",
+  AUTHENTICATOR_PATH,
   "/two-factor/verify-backup-code",
 ]);
+/** How a session was confirmed. A recovery code is no proof of the authenticator. */
+const factorMethod = (path: string) =>
+  path === AUTHENTICATOR_PATH ? "authenticator" : "recovery-code";
 const sensitiveFactorPaths = new Set([
+  "/change-password",
   "/two-factor/disable",
   "/two-factor/get-totp-uri",
   "/two-factor/generate-backup-codes",
@@ -55,6 +66,89 @@ export async function rememberedBrowserCount(userId: string) {
     );
   return row?.count ?? 0;
 }
+// Requests that check a password, and where in the body it is.
+const passwordFields = new Map([
+  ["/sign-in/email", "password"],
+  ["/change-password", "currentPassword"],
+  ["/verify-password", "password"],
+  ["/two-factor/enable", "password"],
+  ["/two-factor/disable", "password"],
+  ["/two-factor/get-totp-uri", "password"],
+  ["/two-factor/generate-backup-codes", "password"],
+]);
+// Whose password a request checks, kept until the answer is known.
+const passwordChecks = new WeakMap<object, PasswordCheck>();
+/** The remembered browser in this signed cookie, if this account remembers it. */
+async function rememberedBrowser(
+  email: string,
+  cookie?: string | false | null,
+) {
+  const identifier = cookie ? cookie.split("!")[1] : undefined;
+  if (!identifier?.startsWith(REMEMBERED_BROWSER_PREFIX)) return;
+  const [row] = await db
+    .select({ identifier: schema.verification.identifier })
+    .from(schema.verification)
+    .innerJoin(schema.user, eq(schema.user.id, schema.verification.value))
+    .where(
+      and(
+        eq(schema.verification.identifier, identifier),
+        gt(schema.verification.expiresAt, new Date()),
+        eq(schema.user.email, email.trim().toLowerCase()),
+      ),
+    )
+    .limit(1);
+  return row?.identifier;
+}
+
+// Better Auth counts wrong codes at sign-in only. These are the same limits for
+// a code that is entered in a session that already exists.
+const CODES_PER_SESSION = 5;
+const CODES_BEFORE_LOCK = 10;
+const CODE_LOCK_MINUTES = 15;
+const sessionCodes = new WeakMap<object, { token: string; last: boolean }>();
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+/** Counts a code for the account. False means the account has to wait. */
+async function takeCodeAttempt(tx: Transaction, userId: string) {
+  const tries = sql`case when ${twoFactor.lockedUntil} <= now() then 1 else ${twoFactor.failedVerificationCount} + 1 end`;
+  const [row] = await tx
+    .update(twoFactor)
+    .set({
+      failedVerificationCount: tries,
+      lockedUntil: sql`case when ${tries} >= ${CODES_BEFORE_LOCK} then now() + ${CODE_LOCK_MINUTES} * interval '1 minute' end`,
+    })
+    .where(
+      and(
+        eq(twoFactor.userId, userId),
+        or(
+          isNull(twoFactor.lockedUntil),
+          lte(twoFactor.lockedUntil, sql`now()`),
+        ),
+      ),
+    )
+    .returning({ id: twoFactor.id });
+  return Boolean(row);
+}
+/**
+ * Counts a code for its session and its account before it is checked. The row
+ * of the session is locked meanwhile, so requests in parallel take turns, and a
+ * code that one of the two refuses is not counted at all.
+ */
+const takeSessionCode = (token: string, userId: string) =>
+  db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ tries: schema.session.codeAttempts })
+      .from(schema.session)
+      .where(eq(schema.session.token, token))
+      .for("update");
+    if (!row || row.tries >= CODES_PER_SESSION) return "session used up";
+    if (!(await takeCodeAttempt(tx, userId))) return "account waits";
+    const tries = row.tries + 1;
+    await tx
+      .update(schema.session)
+      .set({ codeAttempts: tries })
+      .where(eq(schema.session.token, token));
+    return { last: tries === CODES_PER_SESSION };
+  });
 const signInStarts = new WeakMap<object, { startedAt: Date; until?: Date }>();
 // Requests that confirm a newly set-up authenticator.
 const enrollments = new WeakSet<object>();
@@ -239,6 +333,7 @@ export const auth = betterAuth({
       await db
         .delete(schema.verification)
         .where(eq(schema.verification.value, user.id));
+      await clearPasswordAttempts({ email: user.email });
     },
     sendResetPassword: async ({ user, url }) => {
       void accountMail(
@@ -284,17 +379,23 @@ export const auth = betterAuth({
         defaultValue: false,
         input: false,
       },
+      mfaMethod: { type: "string", required: false, input: false },
     },
   },
   databaseHooks: {
     session: {
       create: {
-        before: async (session, ctx) => ({
-          data: {
-            ...session,
-            mfaVerified: verifiedFactorPaths.has(ctx?.path ?? ""),
-          },
-        }),
+        before: async (session, ctx) => {
+          const path = ctx?.path ?? "";
+          const mfaVerified = verifiedFactorPaths.has(path);
+          return {
+            data: {
+              ...session,
+              mfaVerified,
+              mfaMethod: mfaVerified ? factorMethod(path) : null,
+            },
+          };
+        },
       },
     },
   },
@@ -309,7 +410,8 @@ export const auth = betterAuth({
         const name = personName.safeParse(ctx.body.name);
         if (!name.success)
           throw new APIError("BAD_REQUEST", {
-            message: "Enter a name of up to 100 characters.",
+            message:
+              "Enter a name of up to 100 characters, without a web address or email address.",
           });
         return { context: { body: { ...ctx.body, name: name.data } } };
       }
@@ -333,23 +435,35 @@ export const auth = betterAuth({
         throw new APIError("BAD_REQUEST", {
           message: "Only an authenticator code can remember this browser.",
         });
-      if (verifiedFactorPaths.has(ctx.path) && ctx.request) {
-        const active = await ctx.context.internalAdapter.findSession(
+      // Better Auth still finds a session that has ended.
+      const currentSession = async () => {
+        const found = await ctx.context.internalAdapter.findSession(
           (await ctx.getSignedCookie(
             ctx.context.authCookies.sessionToken.name,
             ctx.context.secret,
           )) || "",
         );
+        return found && found.session.expiresAt > new Date() ? found : null;
+      };
+      if (verifiedFactorPaths.has(ctx.path) && ctx.request) {
+        const active = await currentSession();
         if (active && !active.user.twoFactorEnabled)
           enrollments.add(ctx.request);
+        else if (active) {
+          const { token } = active.session;
+          const taken = await takeSessionCode(token, active.user.id);
+          if (typeof taken === "string")
+            throw new APIError("TOO_MANY_REQUESTS", {
+              message:
+                taken === "account waits"
+                  ? `Too many wrong codes. Wait ${CODE_LOCK_MINUTES} minutes and try again.`
+                  : "Too many wrong codes. Sign in again.",
+            });
+          sessionCodes.set(ctx.request, { token, ...taken });
+        }
       }
       if (sensitiveFactorPaths.has(ctx.path)) {
-        const active = await ctx.context.internalAdapter.findSession(
-          (await ctx.getSignedCookie(
-            ctx.context.authCookies.sessionToken.name,
-            ctx.context.secret,
-          )) || "",
-        );
+        const active = await currentSession();
         if (
           active?.user.twoFactorEnabled &&
           !(active.session as { mfaVerified?: boolean }).mfaVerified
@@ -366,33 +480,76 @@ export const auth = betterAuth({
             message: "Administrators must keep two-step verification enabled.",
           });
       }
+      // Last, so that a request refused above does not count as an attempt.
+      const passwordField = passwordFields.get(ctx.path);
+      if (passwordField && typeof ctx.body?.[passwordField] === "string") {
+        const email =
+          ctx.path === "/sign-in/email"
+            ? ctx.body.email
+            : (await currentSession())?.user.email;
+        if (typeof email === "string") {
+          const remembered = ctx.context.createAuthCookie("trust_device");
+          const check = {
+            email,
+            browser: await rememberedBrowser(
+              email,
+              await ctx.getSignedCookie(remembered.name, ctx.context.secret),
+            ),
+          };
+          if (!(await takePasswordAttempt(check)))
+            throw new APIError("TOO_MANY_REQUESTS", {
+              message: `Too many attempts. Wait ${PASSWORD_WAIT_MINUTES} minutes, or reset your password.`,
+            });
+          if (ctx.request) passwordChecks.set(ctx.request, check);
+        }
+      }
     }),
     after: createAuthMiddleware(async (ctx) => {
+      // Also for a request that was refused before the password was checked.
+      const failed = isAPIError(ctx.context.returned);
+      const checked = ctx.request && passwordChecks.get(ctx.request);
+      if (checked && !failed) await clearPasswordAttempts(checked);
+      const code = ctx.request && sessionCodes.get(ctx.request);
+      // Somebody who holds the session but not the authenticator does not get to
+      // keep guessing in it.
+      if (code?.last && failed)
+        await db
+          .delete(schema.session)
+          .where(eq(schema.session.token, code.token));
       // Turning off the authenticator or changing the password forgets every
       // remembered browser, not only this one.
       if (
         ["/two-factor/disable", "/change-password"].includes(ctx.path) &&
-        !(ctx.context.returned instanceof APIError)
+        !failed
       ) {
         const userId =
           ctx.context.session?.user.id ?? ctx.context.newSession?.user.id;
         if (userId) await forgetRememberedBrowsers(userId);
         return;
       }
-      if (
-        !verifiedFactorPaths.has(ctx.path) ||
-        ctx.context.returned instanceof APIError
-      )
-        return;
+      if (!verifiedFactorPaths.has(ctx.path) || failed) return;
       const result = ctx.context.returned as { token?: string } | undefined;
       const token = ctx.context.newSession?.session.token ?? result?.token;
       if (!token) return;
       const [active] = await db
         .update(schema.session)
-        .set({ mfaVerified: true })
+        .set({
+          mfaVerified: true,
+          codeAttempts: 0,
+          // A recovery code used later does not undo the authenticator.
+          mfaMethod:
+            ctx.path === AUTHENTICATOR_PATH
+              ? factorMethod(ctx.path)
+              : sql`coalesce(${schema.session.mfaMethod}, ${factorMethod(ctx.path)})`,
+        })
         .where(eq(schema.session.token, token))
         .returning();
       if (!active) return;
+      if (code)
+        await db
+          .update(twoFactor)
+          .set({ failedVerificationCount: 0, lockedUntil: null })
+          .where(eq(twoFactor.userId, active.userId));
       // Enrollment also invalidates sessions established before the second
       // factor existed. A stolen older cookie must never gain Admin access.
       // Later codes leave remembered-browser sessions alone. Without the

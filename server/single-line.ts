@@ -17,5 +17,21 @@ export const singleLine = (value: string) =>
  */
 export const singleLineText = (max: number) =>
   z.string().transform(singleLine).pipe(z.string().max(max));
+// A name goes into emails to people the sender chooses, so it carries no link or
+// address. A company name such as Example.no is fine.
+const linkLike = /:\/\/|\bwww\.|[\p{L}\p{N}]\.\p{L}{2,}\/|@/iu;
 /** The name of a person: an account, a signer or someone invited. */
-export const personName = singleLineText(100).pipe(z.string().min(1));
+export const personName = singleLineText(100).pipe(
+  z
+    .string()
+    .min(1)
+    .refine((name) => !linkLike.test(name), {
+      message: "Enter a name without a web address or email address.",
+    }),
+);
+/**
+ * The name of an account in an email to somebody else. An account from before the
+ * rule above can have a name with a link in it.
+ */
+export const nameInMail = (name: string | undefined, otherwise: string) =>
+  personName.safeParse(name).data ?? otherwise;

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createHmac, randomUUID } from "node:crypto";
-import { and, eq, inArray, like } from "drizzle-orm";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 import Fastify from "fastify";
 
 const mailbox = vi.hoisted(() => ({
@@ -20,7 +20,14 @@ vi.mock("../server/mail.js", () => ({
 import { auth, REMEMBERED_BROWSER_SECONDS } from "../server/auth.js";
 import { config } from "../server/config.js";
 import { db, pool } from "../server/db.js";
-import { twoFactor } from "../server/account-security-schema.js";
+import {
+  passwordAttempts,
+  twoFactor,
+} from "../server/account-security-schema.js";
+import {
+  PASSWORD_ATTEMPTS,
+  takePasswordAttempt,
+} from "../server/password-attempts.js";
 import { user, verification } from "../server/schema.js";
 import {
   registerAccountSecurityRoutes,
@@ -523,6 +530,22 @@ describe("Authenticator protection", () => {
   });
 });
 
+async function rememberedLogin(email: string, uri: string) {
+  const browser = new Browser();
+  expect(
+    (await browser.request("/sign-in/email", { email, password })).body
+      .twoFactorRedirect,
+  ).toBe(true);
+  expect(
+    (
+      await browser.request("/two-factor/verify-totp", {
+        code: totp(uri),
+        trustDevice: true,
+      })
+    ).status,
+  ).toBe(200);
+  return browser;
+}
 describe("Remembered browsers", () => {
   const rememberedRows = (userId: string) =>
     db
@@ -534,22 +557,6 @@ describe("Remembered browsers", () => {
           like(verification.identifier, "trust-device-%"),
         ),
       );
-  async function rememberedLogin(email: string, uri: string) {
-    const browser = new Browser();
-    expect(
-      (await browser.request("/sign-in/email", { email, password })).body
-        .twoFactorRedirect,
-    ).toBe(true);
-    expect(
-      (
-        await browser.request("/two-factor/verify-totp", {
-          code: totp(uri),
-          trustDevice: true,
-        })
-      ).status,
-    ).toBe(200);
-    return browser;
-  }
   it("skips the code for 7 days from the first code, without Admin access", async () => {
     const account = await createAccount();
     const setup = await enroll(account.browser);
@@ -653,6 +660,264 @@ describe("Remembered browsers", () => {
         .status,
     ).toBe(200);
     expect(await rememberedRows(account.id)).toHaveLength(0);
+  });
+});
+
+describe("Limits on guessing", () => {
+  const wrong = (code: string) =>
+    String((Number(code) + 500_000) % 1_000_000).padStart(6, "0");
+  /** Signs in from its own network address, so that only the stored count can refuse it. */
+  const signIn = (email: string, word: string) =>
+    new Browser().request("/sign-in/email", { email, password: word });
+  it("counts passwords per account, wherever they come from, and answers the same for an unknown address", async () => {
+    const account = await createAccount();
+    const unknown = `nobody-${randomUUID()}@example.test`;
+    for (const email of [account.email, unknown]) {
+      const answers = [];
+      for (let i = 0; i < PASSWORD_ATTEMPTS; i++)
+        answers.push((await signIn(email, "not-the-password")).status);
+      expect(new Set(answers)).toEqual(new Set([401]));
+    }
+    const refused = await signIn(account.email.toUpperCase(), password);
+    expect(refused.status).toBe(429);
+    expect(refused.body).toEqual((await signIn(unknown, password)).body);
+    // Stored, without the address.
+    const rows = await db.select().from(passwordAttempts);
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(rows)).not.toContain("@");
+    // The wait is over.
+    await db
+      .update(passwordAttempts)
+      .set({ expiresAt: new Date(Date.now() - 1_000) });
+    expect((await signIn(account.email, password)).status).toBe(200);
+  });
+  it("gives parallel requests no extra passwords", async () => {
+    const account = await createAccount();
+    const answers = await Promise.all(
+      Array.from({ length: PASSWORD_ATTEMPTS + 6 }, () =>
+        signIn(account.email, "not-the-password"),
+      ),
+    );
+    expect(answers.filter((item) => item.status === 429)).toHaveLength(6);
+  });
+  it("starts again after the right password and after a password reset", async () => {
+    const account = await createAccount();
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < PASSWORD_ATTEMPTS - 1; i++)
+        await signIn(account.email, "not-the-password");
+      expect((await signIn(account.email, password)).status).toBe(200);
+    }
+    for (let i = 0; i < PASSWORD_ATTEMPTS; i++)
+      await signIn(account.email, "not-the-password");
+    const resetter = new Browser();
+    await resetter.request("/request-password-reset", {
+      email: account.email,
+      redirectTo: `${config.APP_URL}/reset-password`,
+    });
+    const callback = await resetter.request(emailUrl(account.email, "Reset"));
+    const token = new URL(callback.headers.get("location")!).searchParams.get(
+      "token",
+    );
+    const newPassword = `After-the-wait-${randomUUID()}!`;
+    expect(
+      (await resetter.request("/reset-password", { token, newPassword }))
+        .status,
+    ).toBe(200);
+    expect((await signIn(account.email, newPassword)).status).toBe(200);
+  });
+  it("does not start again after a request that Better Auth refuses", async () => {
+    const account = await createAccount();
+    const attempt = (body: object) =>
+      new Browser().request("/sign-in/email", {
+        email: account.email,
+        password: "Wrong-password-1!",
+        ...body,
+      });
+    for (let i = 0; i < 5; i++) await attempt({});
+    expect((await attempt({ rememberMe: "x" })).status).toBe(400);
+    for (let i = 0; i < 4; i++) expect((await attempt({})).status).toBe(401);
+    expect((await attempt({})).status).toBe(429);
+  });
+  it("waits 15 minutes from the last attempt", async () => {
+    const check = { email: `${randomUUID()}@example.test` };
+    for (let i = 0; i < 9; i++) await takePasswordAttempt(check);
+    const row = eq(
+      passwordAttempts.addressHash,
+      createHash("sha256")
+        .update(JSON.stringify([check.email, ""]))
+        .digest("hex"),
+    );
+    await db
+      .update(passwordAttempts)
+      .set({
+        expiresAt: sql`${passwordAttempts.expiresAt} - interval '14 minutes'`,
+      })
+      .where(row);
+    expect(await takePasswordAttempt(check)).toBe(true);
+    expect(await takePasswordAttempt(check)).toBe(false);
+    const [{ left }] = await db
+      .select({
+        left: sql<number>`extract(epoch from ${passwordAttempts.expiresAt} - now())::int`,
+      })
+      .from(passwordAttempts)
+      .where(row);
+    expect(left).toBeGreaterThan(14 * 60);
+  });
+  it("does not let somebody else's wrong passwords keep out a remembered browser", async () => {
+    const account = await createAccount();
+    const setup = await enroll(account.browser);
+    const own = await rememberedLogin(account.email, setup.totpURI);
+    await own.request("/sign-out", {});
+    const stranger = await createAccount();
+    const strangerSetup = await enroll(stranger.browser);
+    const other = await rememberedLogin(stranger.email, strangerSetup.totpURI);
+    await other.request("/sign-out", {});
+    for (let i = 0; i < PASSWORD_ATTEMPTS; i++)
+      await signIn(account.email, "not-the-password");
+    const body = { email: account.email, password };
+    expect((await new Browser().request("/sign-in/email", body)).status).toBe(
+      429,
+    );
+    // A browser that another account remembers gets no count of its own.
+    expect((await other.request("/sign-in/email", body)).status).toBe(429);
+    expect((await own.request("/sign-in/email", body)).status).toBe(200);
+  });
+  it("counts the current password in a session as well", async () => {
+    const account = await createAccount();
+    const answers = [];
+    for (let i = 0; i < PASSWORD_ATTEMPTS + 1; i++) {
+      // Another network address each time: those have a limit of their own.
+      account.browser.ip = `127.42.12.${++clientIndex}`;
+      answers.push(
+        (
+          await account.browser.request("/change-password", {
+            currentPassword: "not-the-password",
+            newPassword: `Never-set-${randomUUID()}!`,
+          })
+        ).status,
+      );
+    }
+    expect(answers.at(-2)).toBe(400);
+    expect(answers.at(-1)).toBe(429);
+  });
+  it("asks a remembered session for a code before the password can change", async () => {
+    const account = await createAccount();
+    const setup = await enroll(account.browser);
+    const browser = await rememberedLogin(account.email, setup.totpURI);
+    await browser.request("/sign-out", {});
+    await browser.request("/sign-in/email", { email: account.email, password });
+    const newPassword = `Changed-${randomUUID()}!`;
+    const change = () =>
+      browser.request("/change-password", {
+        currentPassword: password,
+        newPassword,
+      });
+    expect((await change()).status).toBe(403);
+    expect((await signIn(account.email, password)).status).toBe(200);
+    await browser.request("/two-factor/verify-totp", {
+      code: totp(setup.totpURI),
+    });
+    expect((await change()).status).toBe(200);
+    expect((await signIn(account.email, newPassword)).status).toBe(200);
+  });
+  it("ends a session after five wrong codes in it, and locks the account after ten", async () => {
+    const account = await createAccount();
+    const setup = await enroll(account.browser);
+    const browser = await rememberedLogin(account.email, setup.totpURI);
+    const again = async () => {
+      browser.ip = `127.42.11.${++clientIndex}`;
+      await browser.request("/sign-out", {});
+      await browser.request("/sign-in/email", {
+        email: account.email,
+        password,
+      });
+      expect(await browser.session()).toBeTruthy();
+    };
+    const enter = (code: string) =>
+      browser.request("/two-factor/verify-totp", { code });
+    await again();
+    for (let i = 0; i < 4; i++)
+      expect((await enter(wrong(totp(setup.totpURI)))).status).toBe(401);
+    expect(await browser.session()).toBeTruthy();
+    // The right code clears the count.
+    expect((await enter(totp(setup.totpURI))).status).toBe(200);
+    for (let i = 0; i < 5; i++) await enter(wrong(totp(setup.totpURI)));
+    expect(await browser.session()).toBeNull();
+    // A new session has five of its own.
+    await again();
+    for (let i = 0; i < 4; i++) {
+      expect((await enter(wrong(totp(setup.totpURI)))).status).toBe(401);
+      expect(await browser.session()).toBeTruthy();
+    }
+    await enter(wrong(totp(setup.totpURI)));
+    expect(await browser.session()).toBeNull();
+    await again();
+    // The account waits now. What is entered meanwhile costs the session nothing.
+    const waiting = await Promise.all(
+      Array.from({ length: 6 }, () => enter(totp(setup.totpURI))),
+    );
+    expect(new Set(waiting.map((r) => r.status))).toEqual(new Set([429]));
+    // The wait is over.
+    await db
+      .update(twoFactor)
+      .set({ lockedUntil: new Date(Date.now() - 1_000) })
+      .where(eq(twoFactor.userId, account.id));
+    expect((await enter(totp(setup.totpURI))).status).toBe(200);
+    const [row] = await db
+      .select()
+      .from(twoFactor)
+      .where(eq(twoFactor.userId, account.id));
+    expect(row).toMatchObject({
+      failedVerificationCount: 0,
+      lockedUntil: null,
+    });
+  });
+  it("checks no more than five codes of a session that come at once", async () => {
+    const account = await createAccount();
+    const setup = await enroll(account.browser);
+    const browser = await rememberedLogin(account.email, setup.totpURI);
+    browser.ip = `127.42.11.${++clientIndex}`;
+    await browser.request("/sign-out", {});
+    await browser.request("/sign-in/email", { email: account.email, password });
+    const answers = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        browser.request("/two-factor/verify-totp", {
+          code: wrong(totp(setup.totpURI)),
+        }),
+      ),
+    );
+    // Others are refused, or find the session gone already.
+    expect(answers.filter((r) => r.body?.code === "INVALID_CODE")).toHaveLength(
+      5,
+    );
+    expect(await browser.session()).toBeNull();
+    const [row] = await db
+      .select()
+      .from(twoFactor)
+      .where(eq(twoFactor.userId, account.id));
+    expect(row).toMatchObject({ failedVerificationCount: 5 });
+  });
+  it("keeps what confirmed a session: a recovery code is not the authenticator", async () => {
+    const account = await createAccount();
+    const setup = await enroll(account.browser);
+    expect((await account.browser.session()).session.mfaMethod).toBe(
+      "authenticator",
+    );
+    const browser = new Browser();
+    await browser.request("/sign-in/email", { email: account.email, password });
+    const recover = (code: string) =>
+      browser.request("/two-factor/verify-backup-code", { code });
+    expect((await recover(setup.backupCodes[0])).status).toBe(200);
+    expect((await browser.session()).session).toMatchObject({
+      mfaVerified: true,
+      mfaMethod: "recovery-code",
+    });
+    await browser.request("/two-factor/verify-totp", {
+      code: totp(setup.totpURI),
+    });
+    expect((await browser.session()).session.mfaMethod).toBe("authenticator");
+    expect((await recover(setup.backupCodes[1])).status).toBe(200);
+    expect((await browser.session()).session.mfaMethod).toBe("authenticator");
   });
 });
 

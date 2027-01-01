@@ -1,6 +1,32 @@
 export const MAX_SIGNATURE_PIXELS = 12_000_000;
 export const MAX_SIGNATURE_BYTES = 2_000_000;
 export const SIGNATURE_VISIBLE_ALPHA = 16;
+/** A stored signature is the ink alone, at most this large, with this margin. */
+export const SIGNATURE_MAX_WIDTH = 1600;
+export const SIGNATURE_MAX_HEIGHT = 600;
+export const SIGNATURE_MARGIN = 8;
+
+/** The smallest rectangle around the visible ink, or undefined when there is none. */
+export function inkBounds(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+) {
+  let left = width,
+    top = height,
+    right = -1,
+    bottom = -1;
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++)
+      if (pixels[(y * width + x) * 4 + 3] > SIGNATURE_VISIBLE_ALPHA) {
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
+  if (right < left || bottom < top) return;
+  return { left, top, width: right - left + 1, height: bottom - top + 1 };
+}
 
 /**
  * Remove a white matte in place, keeping the same appearance over white.

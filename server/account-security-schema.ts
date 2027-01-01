@@ -27,3 +27,10 @@ export const twoFactor = pgTable(
   },
   (t) => [index("two_factor_user_idx").on(t.userId)],
 );
+
+/** Passwords tried lately, per e-mail address. See password-attempts.ts. */
+export const passwordAttempts = pgTable("password_attempt", {
+  addressHash: text("address_hash").primaryKey(),
+  attempts: integer("attempts").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});

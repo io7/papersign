@@ -1302,7 +1302,14 @@ async function sign() {
                 class="checkbox"
                 ><input v-model="saveToAccount" type="checkbox" />Save this
                 signature to my account</label
-              ><label class="checkbox consent"
+              >
+              <p class="hint">
+                Your signature and acceptance time will be recorded. When
+                signing has finished, the sender and everyone who signed can
+                download the signing record. It holds the name, email address,
+                signature and signing time of each signer.
+              </p>
+              <label class="checkbox consent"
                 ><input
                   v-model="consent"
                   type="checkbox"
@@ -1326,9 +1333,6 @@ async function sign() {
               <p v-if="!pdfReady" class="hint" role="status">
                 Signing becomes available once this document has opened
                 successfully. If the viewer reports an error, reload the page.
-              </p>
-              <p class="hint">
-                Your signature and acceptance time will be recorded.
               </p>
               <button
                 type="button"
@@ -1360,7 +1364,7 @@ async function sign() {
               ></textarea>
               <p class="hint">
                 {{ details.senderName }} sees your reason. It is also kept in
-                the signing record.
+                the signing record, which everyone who signs can download.
               </p>
               <p v-if="declineError" class="notice error" role="alert">
                 {{ declineError }}

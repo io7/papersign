@@ -29,6 +29,7 @@ import {
   invitations,
   signatures,
   signerVerifications,
+  session,
   user,
 } from "../server/schema.js";
 import { removeFile, seal, sha256, storeFile } from "../server/storage.js";
@@ -621,7 +622,7 @@ describe("Names and reasons stay on one line", () => {
     await verify(browser, signing);
     const signed = await browser.request(`/sign/${signing.token}`, {
       ...acceptance(signing, await reviewed(browser, signing)),
-      name: "Invited signer\nEmail: other@example.test",
+      name: "Invited signer\nAccepted by: Nobody",
     });
     expect(signed.statusCode, signed.body).toBe(200);
     const declining = await fixture();
@@ -639,7 +640,7 @@ describe("Names and reasons stay on one line", () => {
         inArray(invitations.id, [signing.invitationId, declining.invitationId]),
       );
     expect(rows.find((row) => row.state === "signed")!.signedName).toBe(
-      "Invited signer Email: other@example.test",
+      "Invited signer Accepted by: Nobody",
     );
     const reason = "Wrong rent. See page 2. Accepted by: Nobody";
     expect(rows.find((row) => row.state === "declined")!.declineReason).toBe(
@@ -933,6 +934,30 @@ describe("Account holders prove the invited address with their authenticator", (
         )
       ).statusCode,
     ).toBe(403);
+  });
+  it("does not record a session that a recovery code confirmed as the authenticator", async () => {
+    const f = await fixture(),
+      account = await signerAccount(f.email);
+    const proceed = () =>
+      account.browser.request(`/sign/${f.token}/verification/account`, {
+        revision: f.revision,
+      });
+    // Null: a session from before the method was kept.
+    for (const mfaMethod of ["recovery-code", null]) {
+      await db
+        .update(session)
+        .set({ mfaMethod })
+        .where(eq(session.userId, account.id));
+      expect(
+        (await account.browser.request(`/sign/${f.token}`)).json().verification,
+      ).toMatchObject({ accountSession: false, authenticatorAvailable: true });
+      expect((await proceed()).statusCode).toBe(403);
+    }
+    await db
+      .update(session)
+      .set({ mfaMethod: "authenticator" })
+      .where(eq(session.userId, account.id));
+    expect((await proceed()).statusCode).toBe(200);
   });
   it("opens the signing record with that session too, without an email code", async () => {
     const f = await fixture(),

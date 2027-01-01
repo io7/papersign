@@ -189,10 +189,13 @@ await queue.work<{ exportId: string }>(
           .update(exportsTable)
           .set({
             state: "failed",
+            // The owner reads this, so only a message that was written for people
+            // goes here. The alert below has the technical one.
             error:
-              error instanceof Error
+              error instanceof Error &&
+              (error as { publicError?: boolean }).publicError
                 ? error.message.slice(0, 300)
-                : "Export failed. Try again.",
+                : "The PDF could not be prepared. Try again. If it keeps failing, contact the PaperSign operator.",
           })
           .where(
             and(
@@ -263,9 +266,13 @@ const timer = setInterval(
   () =>
     reconcile().catch((err) => {
       console.error(err.message);
-      void reportError("worker_failed", "The PDF worker's background check failed", {
-        error: err.message,
-      });
+      void reportError(
+        "worker_failed",
+        "The PDF worker's background check failed",
+        {
+          error: err.message,
+        },
+      );
     }),
   10000,
 );

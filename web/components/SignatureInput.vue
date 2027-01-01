@@ -5,8 +5,8 @@ import { Undo2, Trash2, Upload, PenLine } from "@lucide/vue";
 import {
   MAX_SIGNATURE_BYTES,
   MAX_SIGNATURE_PIXELS,
-  removeWhiteBackground,
 } from "../../shared/signature-image";
+import { preparedSignature } from "../prepare-signature";
 const props = defineProps<{ initialMode?: "drawn" | "uploaded" }>();
 const emit = defineEmits<{
   change: [value: { png: string; source: "drawn" | "uploaded" } | null];
@@ -25,11 +25,15 @@ let pad: SignaturePad | undefined,
   uploadGeneration = 0;
 function publish() {
   hasInk.value = Boolean(pad && !pad.isEmpty());
+  const drawn =
+    mode.value === "drawn" && hasInk.value && canvas.value
+      ? preparedSignature(canvas.value)
+      : undefined;
   emit(
     "change",
     mode.value === "drawn"
-      ? hasInk.value
-        ? { png: pad!.toDataURL("image/png"), source: "drawn" }
+      ? drawn
+        ? { png: drawn, source: "drawn" }
         : null
       : image.value
         ? { png: image.value, source: "uploaded" }
@@ -138,17 +142,15 @@ async function chooseFile(event: Event) {
     const cleaned = document.createElement("canvas");
     cleaned.width = bitmap.width;
     cleaned.height = bitmap.height;
-    const context = cleaned.getContext("2d", { willReadFrequently: true });
+    const context = cleaned.getContext("2d");
     if (!context)
       throw new Error("This browser could not prepare the signature.");
     context.drawImage(bitmap, 0, 0);
-    const pixels = context.getImageData(0, 0, cleaned.width, cleaned.height);
-    if (!removeWhiteBackground(pixels.data))
+    const png = preparedSignature(cleaned);
+    if (!png)
       throw new Error(
         "The signature is blank. Draw or upload a visible signature.",
       );
-    context.putImageData(pixels, 0, 0);
-    const png = cleaned.toDataURL("image/png");
     if (png.length > Math.ceil(MAX_SIGNATURE_BYTES / 3) * 4 + 22)
       throw new Error(
         "The prepared signature is too large. Choose a smaller PNG.",

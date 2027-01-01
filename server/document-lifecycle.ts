@@ -19,6 +19,11 @@ import {
 } from "./schema.js";
 import { config, emailEnabled } from "./config.js";
 import { sendSecurityMail } from "./mail.js";
+import {
+  DAILY_EMAILS_USED_UP,
+  maySendSigningEmail,
+} from "./signing-mail-limit.js";
+import { nameInMail } from "./single-line.js";
 import { reportError } from "./alerts.js";
 import { emailHtml } from "./email-design.js";
 import { SIGNING_LINK_MS, signingLinkText } from "./signing-link.js";
@@ -158,16 +163,19 @@ async function emailRenewedLink(
   const turn = renewed.waiting
     ? "Your turn opens once the earlier signers have finished, and PaperSign will email you when it does."
     : "You can sign it now.";
-  const text = `Hello ${invitation.name},\n\n${owner.name} has sent you a new link to sign “${document.name}”. The old link no longer works. ${turn}\n\n${link.text}`;
+  const sender = nameInMail(owner.name, "The sender");
+  const text = `Hello ${invitation.name},\n\n${sender} has sent you a new link to sign “${document.name}”. The old link no longer works. ${turn}\n\n${link.text}`;
   let outcome: "sent" | "failed" = "sent";
   try {
+    if (!(await maySendSigningEmail(owner.id, invitation.email)))
+      throw new Error(DAILY_EMAILS_USED_UP);
     await sendSecurityMail({
       to: invitation.email,
       subject: `New signing link for ${document.name}`,
       text,
       html: emailHtml(text, {
         heading: "Your new signing link",
-        preview: `${owner.name} sent you a new link to sign ${document.name}.`,
+        preview: `${sender} sent you a new link to sign ${document.name}.`,
         action: { label: "Review document", url: link.url },
       }),
       label: "Renewed link email",
@@ -563,6 +571,7 @@ export async function registerDocumentLifecycleRoutes(
   });
   app.post(
     "/api/documents/:id/invitations/:invitationId/reissue",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (req) => {
       const u = await deps.actor(req),
         id = getId(req),

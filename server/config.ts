@@ -49,6 +49,17 @@ const env = z
       .int()
       .min(25 * 1024 * 1024)
       .default(500 * 1024 * 1024),
+    // Emails to signers that one account can have sent in 24 hours.
+    DAILY_SIGNING_EMAILS: z.coerce.number().int().min(1).default(200),
+    // Where to report a security problem: an https page or mailto: address,
+    // shown at /.well-known/security.txt.
+    SECURITY_CONTACT: z
+      .string()
+      .regex(
+        /^(https:\/\/|mailto:)[^\s]+$/,
+        "SECURITY_CONTACT must start with https:// or mailto:.",
+      )
+      .optional(),
     MAX_ACTIVE_EXPORTS: z.coerce.number().int().min(1).max(20).default(3),
     DELETION_GRACE_DAYS: z.coerce.number().int().min(1).max(365).default(30),
     DELETION_APPROVAL_REQUIRED: z.enum(["true", "false"]).default("false"),

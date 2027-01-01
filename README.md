@@ -73,7 +73,8 @@ restore and upgrades.
 - Email/password registration, email verification and password recovery;
   account-owned documents and reusable signatures. Admin access requires an
   authenticator code, with recovery codes and session management. A browser
-  can be remembered for 7 days so sign-in skips the code; Admin still asks.
+  can be remembered for 7 days so sign-in skips the code; Admin and a password
+  change still ask. Ten wrong passwords or codes make an account wait 15 minutes.
 - PNG upload with automatic white-background removal, and mouse, pen or touch
   drawing with undo, clear and ink color controls. Rename signatures and select
   a default.
@@ -283,7 +284,9 @@ PDFs: 25 MB and 100 pages each; 200 retained documents per account. The default
 500 MiB account quota counts unique retained originals, previews, signatures,
 exports, evidence and timestamps, including recoverable trash. It is configurable
 with `ACCOUNT_STORAGE_LIMIT_BYTES`. Up to three exports per account may be queued
-or working by default (`MAX_ACTIVE_EXPORTS`).
+or working by default (`MAX_ACTIVE_EXPORTS`). An account can have 200 emails sent
+to signers in 24 hours (`DAILY_SIGNING_EMAILS`), and 10 to the same signer; the
+signing link can still be copied after that.
 Signatures: 20 active entries, PNG uploads under 2 MB. Each document may produce up
 to 30 exports; identical revision/format/sealing-policy exports are reused. Drawing, PDF parsing,
 rendering and HTTP requests have input/resource/time limits.

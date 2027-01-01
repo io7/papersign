@@ -906,8 +906,9 @@ describe("Private accounts, persistent signatures, PDF exports and signing links
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     // Once the final PDF is ready, the owner and both signers hear about it,
-    // each with their own way back to it; the revoked signer does not.
-    const doneSubject = "Everyone has signed serial-signing.pdf";
+    // each with their own way back to it; the revoked signer does not. The email
+    // says that somebody did not sign, as the signing record does.
+    const doneSubject = "Signing has finished for serial-signing.pdf";
     const ownerDone = await waitForTestMail(
       `owner-${unique}@example.invalid`,
       doneSubject,
