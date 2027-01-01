@@ -266,6 +266,37 @@ describe("The email that signing has finished", () => {
       .set({ status: "draft" })
       .where(eq(documents.id, document.id));
   });
+  it("leaves out names with an address in them, from before the rule", async () => {
+    const document = await fixtures.document(ownerId, { status: "completed" });
+    for (const [order, state] of [
+      [1, "signed"],
+      [2, "declined"],
+      [3, "revoked"],
+    ] as const) {
+      const { id } = await fixtures.invitation(document.id, order);
+      await db
+        .update(invitations)
+        .set({ state, name: "See https://example.test/x" })
+        .where(eq(invitations.id, id));
+    }
+    const before = sent.length;
+    await emailCompletion(document.id);
+    const mails = sent.slice(before);
+    expect(mails).toHaveLength(2);
+    for (const mail of mails) {
+      expect(mail.text).toContain(
+        "Not everyone signed: a signer declined, and the request to a signer was withdrawn.",
+      );
+      expect(JSON.stringify(mail)).not.toContain("example.test/x");
+    }
+    expect(mails.some((mail) => mail.text.startsWith("Hello there,"))).toBe(
+      true,
+    );
+    await db
+      .update(documents)
+      .set({ status: "draft" })
+      .where(eq(documents.id, document.id));
+  });
   it("names people who declined and people whose request was withdrawn", () => {
     const text = (declined: string[], revoked: string[]) =>
       completionMail(
@@ -341,6 +372,7 @@ describe("The name of a person", () => {
       "Example.no avtale æøå.pdf",
       "Quote @ 5 percent.pdf",
       "Quote (10@500 NOK).pdf",
+      "Budget @.pdf",
     ])
       expect(documentNameInMail(name)).toBe(name);
     for (const name of [
@@ -348,6 +380,9 @@ describe("The name of a person", () => {
       "https://example.test.pdf",
       "help@example.test.pdf",
       "help@team.123.example.pdf",
+      "help@cafe\u0301.example.pdf",
+      "Open test\u0301.example?login.pdf",
+      "Open example.\u092d\u093e\u0930\u0924?login.pdf",
       "Verify at w\u034fww.example.test.pdf",
       "Verify at w\u200bww.example.test.pdf",
       "Verify_www.example.test.pdf",

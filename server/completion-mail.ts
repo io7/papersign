@@ -145,7 +145,7 @@ export async function emailCompletion(documentId: string): Promise<void> {
   const names = (state: string) =>
     requests
       .filter((request) => request.state === state)
-      .map((request) => request.name);
+      .map((request) => nameInMail(request.name, "a signer"));
   const absent = { declined: names("declined"), revoked: names("revoked") };
   const owner = await db.query.user.findFirst({
     where: eq(user.id, document.userId),
@@ -169,7 +169,7 @@ export async function emailCompletion(documentId: string): Promise<void> {
       kind: "signer",
       invitationId: signer.id,
       to: signer.email,
-      name: signer.name,
+      name: nameInMail(signer.name, "there"),
       url: `${config.APP_URL}/sign/${unseal(signer.sealedToken)}`,
     });
   }

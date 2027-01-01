@@ -22,10 +22,14 @@ export const UNNAMED_DOCUMENT = "Document.pdf";
 // A name goes into emails to people the sender chooses, so it carries no link or
 // address. A company name such as Example.no is fine.
 const address =
-  /:\/\/|(?<![\p{L}\p{N}])www\.|[\p{L}\p{N}]\.\p{L}{2,}(?:[/?#]|:\d)|@[\p{L}\p{N}.-]*\.\p{L}/iu;
-/** Invisible characters can split an address that the reader sees as one. */
+  /:\/\/|(?<![\p{L}\p{N}])www\.|[\p{L}\p{N}]\p{M}*\.(?:\p{L}\p{M}*){2,}(?:[/?#]|:\d)|@[\p{L}\p{N}][\p{L}\p{M}\p{N}.-]*\.\p{L}/iu;
+/** Looks past invisible characters, and letters that are written in two parts. */
 const holdsAddress = (text: string) =>
-  address.test(text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, ""));
+  address.test(
+    text
+      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+      .normalize("NFC"),
+  );
 /** The name of a person: an account, a signer or someone invited. */
 export const personName = singleLineText(100).pipe(
   z
