@@ -21,13 +21,17 @@ export const singleLineText = (max: number) =>
 export const UNNAMED_DOCUMENT = "Document.pdf";
 // A name goes into emails to people the sender chooses, so it carries no link or
 // address. A company name such as Example.no is fine.
-const linkLike = /:\/\/|\bwww\.|[\p{L}\p{N}]\.\p{L}{2,}\/|@/iu;
+const address =
+  /:\/\/|(?<![\p{L}\p{N}])www\.|[\p{L}\p{N}]\.\p{L}{2,}(?:[/?#]|:\d)|@[\p{L}\p{N}-]+\.\p{L}/iu;
+/** Invisible characters can split an address that the reader sees as one. */
+const holdsAddress = (text: string) =>
+  address.test(text.replace(/\p{Cf}/gu, ""));
 /** The name of a person: an account, a signer or someone invited. */
 export const personName = singleLineText(100).pipe(
   z
     .string()
     .min(1)
-    .refine((name) => !linkLike.test(name), {
+    .refine((name) => !holdsAddress(name), {
       message: "Enter a name without a web address or email address.",
     }),
 );
@@ -43,5 +47,5 @@ export const nameInMail = (name: string | undefined, otherwise: string) =>
  */
 export const documentNameInMail = (name: string) => {
   const line = singleLine(name);
-  return !line || linkLike.test(line) ? UNNAMED_DOCUMENT : line;
+  return !line || holdsAddress(line) ? UNNAMED_DOCUMENT : line;
 };

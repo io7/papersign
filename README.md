@@ -306,7 +306,9 @@ separately, one at a time. An owner can ask for 15 reviews a minute.
 A signing request can get 5 email codes an hour and 20 a day, with 5 tries for
 each code. One mailbox can get 20 codes an hour and 60 a day over all requests
 sent to it, and after 10 wrong codes in an hour or 20 in a day its email codes
-stop working until those are older. Letter case and a `+tag` in the address do
+stop working until those are older. All requests of one account together can get
+600 codes a day, or three for each email in `DAILY_SIGNING_EMAILS` when that is
+more. Letter case and a `+tag` in the address do
 not make it another mailbox. Signers with an authenticator can still use that.
 
 Files are private on disk. Ordinary account routes check ownership; signing links

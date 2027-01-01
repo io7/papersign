@@ -18,6 +18,8 @@ const SENT = [
   "turn_email_sent",
   "reminder_sent",
 ] as const;
+// What the history says until the outcome of an email is known. It counts too.
+const SENDING = "signing_email_sending";
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
@@ -45,7 +47,7 @@ export async function maySendSigningEmail(
     .where(
       and(
         eq(documents.userId, ownerId),
-        inArray(audit.event, SENT),
+        inArray(audit.event, [...SENT, SENDING]),
         gt(audit.createdAt, sql`now() - interval '24 hours'`),
       ),
     );
@@ -58,8 +60,9 @@ export async function maySendSigningEmail(
 /**
  * Sends one email to a signer and keeps the outcome in the document history. It
  * is recorded, and so counted, before it is sent and under a lock for the
- * account: parallel requests cannot pass the limits. Throws when the account has
- * used up its emails or this one could not be sent.
+ * account: parallel requests cannot pass the limits. After a crash in between,
+ * the history does not claim that it was sent. Throws when the account has used
+ * up its emails or this one could not be sent.
  */
 export async function sendSigningEmail(
   ownerId: string,
@@ -80,20 +83,33 @@ export async function sendSigningEmail(
       "Could not record a signing email in the document history",
       { documentId: entry.documentId, event, error: error.message },
     );
+  const outcome = (event: string) =>
+    db
+      .update(audit)
+      .set({ event })
+      .where(eq(audit.id, id))
+      .catch((error) => historyFailed(event, error));
   const allowed = await db
     .transaction(async (tx) => {
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtextextended('papersign:signing-mail:' || ${ownerId}, 0))`,
       );
       const may = await maySendSigningEmail(ownerId, mail.to, tx);
-      await tx
-        .insert(audit)
-        .values({ ...entry, id, event: may ? sent : failed });
+      await tx.insert(audit).values(
+        may
+          ? { ...entry, id, event: SENDING }
+          : {
+              ...entry,
+              id,
+              event: failed,
+              details: { ...entry.details, reason: "daily_limit" },
+            },
+      );
       return may;
     })
     .catch((error) => {
       // An email that is not counted is not sent.
-      historyFailed(sent, error);
+      historyFailed(SENDING, error);
       throw error;
     });
   if (!allowed)
@@ -104,11 +120,8 @@ export async function sendSigningEmail(
   try {
     await sendSecurityMail(mail);
   } catch (error) {
-    await db
-      .update(audit)
-      .set({ event: failed })
-      .where(eq(audit.id, id))
-      .catch((failure) => historyFailed(failed, failure));
+    await outcome(failed);
     throw error;
   }
+  await outcome(sent);
 }

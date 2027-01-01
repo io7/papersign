@@ -176,7 +176,7 @@ export async function processSigningReminders(): Promise<void> {
           sent: "reminder_sent",
           failed: "reminder_failed",
         },
-      ).catch(() => {}); // The history says that it failed.
+      ).catch(() => {}); // The history says that it failed, or an alert does.
     } else {
       const claimed = await claim(
         invitation.id,

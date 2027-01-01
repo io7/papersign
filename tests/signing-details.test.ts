@@ -10,11 +10,15 @@ import type { FastifyInstance } from "fastify";
 import sharp from "sharp";
 type Mail = { to: string; subject: string; text: string; html: string };
 const sent = vi.hoisted(() => [] as Mail[]);
-const delivery = vi.hoisted(() => ({ fails: false }));
+const delivery = vi.hoisted(() => ({
+  fails: false,
+  during: undefined as undefined | (() => Promise<void>),
+}));
 vi.mock("../server/mail.js", () => ({
   mailConfigured: () => true,
   sendSecurityMail: async (mail: Mail) => {
     await new Promise((resolve) => setTimeout(resolve, 20));
+    await delivery.during?.();
     if (delivery.fails) throw new Error("No connection");
     sent.push(mail);
   },
@@ -174,6 +178,46 @@ describe("The daily limit on emails to signers", () => {
     ).toHaveLength(5);
     await db.delete(audit).where(eq(audit.documentId, document.id));
   });
+  it("holds for the whole account, whoever the signers are", async () => {
+    const requests: {
+      documentId: string;
+      signer: { id: string; email: string };
+    }[] = [];
+    for (let i = 0; i < 4; i++) {
+      const { id } = await fixtures.document(ownerId, { status: "awaiting" });
+      requests.push({ documentId: id, signer: await signerOf(id) });
+    }
+    config.DAILY_SIGNING_EMAILS = 1;
+    while (!(await maySendSigningEmail(ownerId, "new@example.test")))
+      config.DAILY_SIGNING_EMAILS += 1;
+    try {
+      const before = sent.length;
+      const results = await Promise.allSettled(
+        requests.map((r) => send(r.documentId, r.signer)),
+      );
+      expect(
+        results.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      expect(sent).toHaveLength(before + 1);
+    } finally {
+      config.DAILY_SIGNING_EMAILS = dailyEmails;
+    }
+  });
+  it("says that an email went out only when it did", async () => {
+    const document = await fixtures.document(ownerId, { status: "awaiting" });
+    const signer = await signerOf(document.id);
+    let meanwhile: string[] = [];
+    delivery.during = async () => {
+      meanwhile = await events(document.id);
+    };
+    try {
+      await send(document.id, signer);
+    } finally {
+      delivery.during = undefined;
+    }
+    expect(meanwhile).toEqual(["signing_email_sending"]);
+    expect(await events(document.id)).toEqual(["invitation_email_accepted"]);
+  });
   it("does not count an email that could not be sent", async () => {
     const document = await fixtures.document(ownerId, { status: "awaiting" });
     const signer = await signerOf(document.id);
@@ -292,13 +336,21 @@ describe("The name of a person", () => {
     expect(nameInMail(undefined, "The sender")).toBe("The sender");
   });
   it("leaves the name of a file with an address in it out of emails", async () => {
-    for (const name of ["Agreement v1.2.pdf", "Example.no avtale æøå.pdf"])
+    for (const name of [
+      "Agreement v1.2.pdf",
+      "Example.no avtale æøå.pdf",
+      "Quote @ 5 percent.pdf",
+      "Quote (10@500 NOK).pdf",
+    ])
       expect(documentNameInMail(name)).toBe(name);
     for (const name of [
       "Verify at www.example.test.pdf",
       "https://example.test.pdf",
       "help@example.test.pdf",
-      "ww\u202ew.example.test/x.pdf",
+      "Verify at w\u200bww.example.test.pdf",
+      "Verify_www.example.test.pdf",
+      "Verify at example.test?login=1.pdf",
+      "Verify at example.test:8443.pdf",
       "\u202e",
     ])
       expect(documentNameInMail(name)).toBe("Document.pdf");

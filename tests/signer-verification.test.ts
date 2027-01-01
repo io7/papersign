@@ -786,6 +786,29 @@ describe("Email codes are limited per mailbox, over all requests sent to it", ()
     expect((await send(next)).statusCode).toBe(200);
   });
 
+  it("sends at most 600 codes a day for all requests of one account", async () => {
+    const earlier = await fixture();
+    await sentEarlier(earlier, 599, 5 * 60);
+    const sameAccount = [await fixture(), await fixture()];
+    const [{ userId }] = await db
+      .select({ userId: documents.userId })
+      .from(documents)
+      .where(eq(documents.id, earlier.documentId));
+    for (const f of sameAccount)
+      await db
+        .update(documents)
+        .set({ userId })
+        .where(eq(documents.id, f.documentId));
+    const answers = await Promise.all(sameAccount.map((f) => send(f)));
+    expect(answers.map((answer) => answer.statusCode).sort()).toEqual([
+      200, 429,
+    ]);
+    expect(
+      answers.find((answer) => answer.statusCode === 429)!.json().message,
+    ).toContain("The sender's documents");
+    expect((await send(await fixture())).statusCode, "other account").toBe(200);
+  });
+
   it("does not count the right codes as guesses", async () => {
     const email = `${randomUUID()}@example.test`;
     for (let index = 0; index < 11; index++)
