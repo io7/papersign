@@ -4,7 +4,7 @@ import { db } from "./db.js";
 import { audit, documents, invitations, user } from "./schema.js";
 import { config, emailEnabled } from "./config.js";
 import { sendSecurityMail } from "./mail.js";
-import { nameInMail } from "./single-line.js";
+import { documentNameInMail, nameInMail } from "./single-line.js";
 import { emailHtml } from "./email-design.js";
 import { unseal } from "./storage.js";
 
@@ -145,7 +145,7 @@ export async function emailCompletion(documentId: string): Promise<void> {
   const names = (state: string) =>
     requests
       .filter((request) => request.state === state)
-      .map((request) => request.name);
+      .map((request) => nameInMail(request.name, "a signer"));
   const absent = { declined: names("declined"), revoked: names("revoked") };
   const owner = await db.query.user.findFirst({
     where: eq(user.id, document.userId),
@@ -169,7 +169,7 @@ export async function emailCompletion(documentId: string): Promise<void> {
       kind: "signer",
       invitationId: signer.id,
       to: signer.email,
-      name: signer.name,
+      name: nameInMail(signer.name, "there"),
       url: `${config.APP_URL}/sign/${unseal(signer.sealedToken)}`,
     });
   }
@@ -178,7 +178,14 @@ export async function emailCompletion(documentId: string): Promise<void> {
     let event = "completion_email_sent";
     try {
       await sendSecurityMail({
-        ...completionMail(recipient, document.name, ownerName, absent),
+        ...completionMail(
+          recipient,
+          recipient.kind === "owner"
+            ? document.name
+            : documentNameInMail(document.name),
+          ownerName,
+          absent,
+        ),
         label: "Completion email",
       });
     } catch {

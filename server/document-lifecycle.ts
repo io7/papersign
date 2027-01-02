@@ -18,13 +18,8 @@ import {
   adminEvents,
 } from "./schema.js";
 import { config, emailEnabled } from "./config.js";
-import { sendSecurityMail } from "./mail.js";
-import {
-  DAILY_EMAILS_USED_UP,
-  maySendSigningEmail,
-} from "./signing-mail-limit.js";
-import { nameInMail } from "./single-line.js";
-import { reportError } from "./alerts.js";
+import { sendSigningEmail } from "./signing-mail-limit.js";
+import { documentNameInMail, nameInMail } from "./single-line.js";
 import { emailHtml } from "./email-design.js";
 import { SIGNING_LINK_MS, signingLinkText } from "./signing-link.js";
 import { requireAccountVerification } from "./account-security.js";
@@ -164,54 +159,41 @@ async function emailRenewedLink(
     ? "Your turn opens once the earlier signers have finished, and PaperSign will email you when it does."
     : "You can sign it now.";
   const sender = nameInMail(owner.name, "The sender");
-  const text = `Hello ${invitation.name},\n\n${sender} has sent you a new link to sign “${document.name}”. The old link no longer works. ${turn}\n\n${link.text}`;
-  let outcome: "sent" | "failed" = "sent";
+  const name = documentNameInMail(document.name);
+  const text = `Hello ${nameInMail(invitation.name, "there")},\n\n${sender} has sent you a new link to sign “${name}”. The old link no longer works. ${turn}\n\n${link.text}`;
   try {
-    if (!(await maySendSigningEmail(owner.id, invitation.email)))
-      throw new Error(DAILY_EMAILS_USED_UP);
-    await sendSecurityMail({
-      to: invitation.email,
-      subject: `New signing link for ${document.name}`,
-      text,
-      html: emailHtml(text, {
-        heading: "Your new signing link",
-        preview: `${sender} sent you a new link to sign ${document.name}.`,
-        action: { label: "Review document", url: link.url },
-      }),
-      label: "Renewed link email",
-    });
+    await sendSigningEmail(
+      owner.id,
+      {
+        to: invitation.email,
+        subject: `New signing link for ${name}`,
+        text,
+        html: emailHtml(text, {
+          heading: "Your new signing link",
+          preview: `${sender} sent you a new link to sign ${name}.`,
+          action: { label: "Review document", url: link.url },
+        }),
+        label: "Renewed link email",
+      },
+      {
+        documentId: document.id,
+        actor: owner.id,
+        sent: "invitation_email_accepted",
+        failed: "invitation_email_failed",
+        details: {
+          invitationId: invitation.id,
+          sentWith: "invitation_reissued",
+        },
+      },
+    );
+    return "sent";
   } catch {
-    outcome = "failed";
     log.warn(
       { documentId: document.id, invitationId: invitation.id },
       "Could not email the renewed link",
     );
+    return "failed";
   }
-  const event =
-    outcome === "sent"
-      ? "invitation_email_accepted"
-      : "invitation_email_failed";
-  await db
-    .insert(audit)
-    .values({
-      id: randomUUID(),
-      documentId: document.id,
-      actor: owner.id,
-      event,
-      details: { invitationId: invitation.id, sentWith: "invitation_reissued" },
-    })
-    .catch((error) => {
-      log.error(
-        { documentId: document.id, invitationId: invitation.id, event },
-        "Could not record the renewed link email",
-      );
-      void reportError(
-        "history_write_failed",
-        "Could not record a renewed link email in the document history",
-        { documentId: document.id, event, error: error.message },
-      );
-    });
-  return outcome;
 }
 export async function registerDocumentLifecycleRoutes(
   app: FastifyInstance,

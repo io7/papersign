@@ -9,7 +9,6 @@ import { resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { eq, and, isNull, desc, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { sendSecurityMail } from "./mail.js";
 import { reportError } from "./alerts.js";
 import { emailHtml } from "./email-design.js";
 import { emailOwnerAboutDeclineLater } from "./decline-mail.js";
@@ -78,11 +77,15 @@ import {
   type PlaceDateSettings,
 } from "../shared/place-date.js";
 import { signingSummaries, type SummaryRequest } from "./signing-summary.js";
-import { nameInMail, personName, singleLineText } from "./single-line.js";
 import {
-  DAILY_EMAILS_USED_UP,
-  maySendSigningEmail,
-} from "./signing-mail-limit.js";
+  documentNameInMail,
+  nameInMail,
+  personName,
+  singleLine,
+  singleLineText,
+  UNNAMED_DOCUMENT,
+} from "./single-line.js";
+import { sendSigningEmail } from "./signing-mail-limit.js";
 import { SIGNING_LINK_MS, signingLinkText } from "./signing-link.js";
 import { SIGNING_CONSENT } from "../shared/signing-consent.js";
 import {
@@ -479,18 +482,19 @@ function mailPreview(
   recipients: InvitationRow[],
 ) {
   const senderName = nameInMail(owner, "The sender");
+  const documentName = documentNameInMail(doc.name);
   const link = signingLinkText(invitation);
   const turn = signingProgress(invitation, recipients).canSign
     ? "You can sign it now."
     : `You are signer ${invitation.signingOrder} in the signing order. Your turn opens once the earlier signers have finished${emailEnabled ? ", and PaperSign will email you when it does" : ""}.`;
-  const body = `Hello ${invitation.name},\n\n${senderName} has invited you to sign “${doc.name}”. ${turn}\n\n${link.text}`;
+  const body = `Hello ${nameInMail(invitation.name, "there")},\n\n${senderName} has invited you to sign “${documentName}”. ${turn}\n\n${link.text}`;
   return {
     to: invitation.email,
-    subject: `${senderName} invited you to sign ${doc.name}`,
+    subject: `${senderName} invited you to sign ${documentName}`,
     body,
     html: emailHtml(body, {
       heading: "You’re invited to sign",
-      preview: `${senderName} invited you to sign ${doc.name}.`,
+      preview: `${senderName} invited you to sign ${documentName}.`,
       action: { label: "Review document", url: link.url },
     }),
     attachments: [],
@@ -502,15 +506,16 @@ function turnMail(
   owner: string,
 ) {
   const senderName = nameInMail(owner, "the sender");
+  const documentName = documentNameInMail(doc.name);
   const link = signingLinkText(invitation);
-  const body = `Hello ${invitation.name},\n\nThe earlier signers have finished, so you can now sign “${doc.name}” from ${senderName}.\n\n${link.text}`;
+  const body = `Hello ${nameInMail(invitation.name, "there")},\n\nThe earlier signers have finished, so you can now sign “${documentName}” from ${senderName}.\n\n${link.text}`;
   return {
     to: invitation.email,
-    subject: `Your turn to sign ${doc.name}`,
+    subject: `Your turn to sign ${documentName}`,
     text: body,
     html: emailHtml(body, {
       heading: "It’s your turn to sign",
-      preview: `You can now sign ${doc.name}.`,
+      preview: `You can now sign ${documentName}.`,
       action: { label: "Review document", url: link.url },
     }),
   };
@@ -633,31 +638,30 @@ async function emailNewTurns(
     where: eq(user.id, doc.userId),
   });
   for (const invitation of due) {
-    let event = "turn_email_sent";
     try {
-      if (!(await maySendSigningEmail(doc.userId, invitation.email)))
-        throw new Error(DAILY_EMAILS_USED_UP);
-      await sendSecurityMail({
-        ...turnMail(invitation, doc, owner?.name ?? "The sender"),
-        label: "Turn-to-sign email",
-      });
+      await sendSigningEmail(
+        doc.userId,
+        {
+          ...turnMail(invitation, doc, owner?.name ?? "The sender"),
+          label: "Turn-to-sign email",
+        },
+        {
+          documentId,
+          actor: actorId,
+          sent: "turn_email_sent",
+          failed: "turn_email_failed",
+          details: {
+            invitationId: invitation.id,
+            signingOrder: invitation.signingOrder,
+          },
+        },
+      );
     } catch {
-      event = "turn_email_failed";
       log.warn(
         { documentId, invitationId: invitation.id },
         "Could not email the next signer",
       );
     }
-    await db.insert(audit).values({
-      id: randomUUID(),
-      documentId,
-      actor: actorId,
-      event,
-      details: {
-        invitationId: invitation.id,
-        signingOrder: invitation.signingOrder,
-      },
-    });
   }
 }
 /**
@@ -680,50 +684,36 @@ async function emailFirstSigners(
     )
       continue;
     const mail = mailPreview(invitation, doc, owner.name, created);
-    let event = "invitation_email_accepted";
     try {
-      if (!(await maySendSigningEmail(owner.id, invitation.email)))
-        throw new Error(DAILY_EMAILS_USED_UP);
-      await sendSecurityMail({
-        to: mail.to,
-        subject: mail.subject,
-        text: mail.body,
-        html: mail.html,
-        label: "Invitation email",
-      });
+      await sendSigningEmail(
+        owner.id,
+        {
+          to: mail.to,
+          subject: mail.subject,
+          text: mail.body,
+          html: mail.html,
+          label: "Invitation email",
+        },
+        {
+          documentId: doc.id,
+          actor: owner.id,
+          sent: "invitation_email_accepted",
+          failed: "invitation_email_failed",
+          details: {
+            invitationId: invitation.id,
+            signingOrder: invitation.signingOrder,
+            sentWith: "invitations_created",
+          },
+        },
+      );
       outcome.set(invitation.id, "sent");
     } catch {
-      event = "invitation_email_failed";
       outcome.set(invitation.id, "failed");
       log.warn(
         { documentId: doc.id, invitationId: invitation.id },
         "Could not email the first signer",
       );
     }
-    await db
-      .insert(audit)
-      .values({
-        id: randomUUID(),
-        documentId: doc.id,
-        actor: owner.id,
-        event,
-        details: {
-          invitationId: invitation.id,
-          signingOrder: invitation.signingOrder,
-          sentWith: "invitations_created",
-        },
-      })
-      .catch((error) => {
-        log.error(
-          { documentId: doc.id, invitationId: invitation.id, event },
-          "Could not record the invitation email",
-        );
-        void reportError(
-          "history_write_failed",
-          "Could not record an invitation email in the document history",
-          { documentId: doc.id, event, error: error.message },
-        );
-      });
   }
   return outcome;
 }
@@ -1125,10 +1115,10 @@ export async function buildApp() {
           fail(error.statusCode ?? 400, error.message),
         );
         const filename =
-          upload!.filename
-            .replace(/[\x00-\x1f/\\]/g, "")
+          singleLine(upload!.filename)
+            .replace(/[/\\]/g, "")
             .slice(0, 160)
-            .trim() || "Document.pdf";
+            .trim() || UNNAMED_DOCUMENT;
         const record = await db.transaction(async (tx) => {
           await tx.execute(
             sql`select id from "user" where id = ${u.id} for update`,
@@ -1720,22 +1710,23 @@ export async function buildApp() {
       );
       if (sha256(JSON.stringify(preview)) !== body.previewHash)
         fail(409, "The invitation changed. Review the email again.");
-      if (!(await maySendSigningEmail(u.id, invitation!.email)))
-        fail(429, DAILY_EMAILS_USED_UP);
-      await sendSecurityMail({
-        to: preview.to,
-        subject: preview.subject,
-        text: preview.body,
-        html: preview.html,
-        label: "Invitation email",
-      });
-      await db.insert(audit).values({
-        id: randomUUID(),
-        documentId: doc.id,
-        actor: u.id,
-        event: "invitation_email_accepted",
-        details: { invitationId: invitation!.id },
-      });
+      await sendSigningEmail(
+        u.id,
+        {
+          to: preview.to,
+          subject: preview.subject,
+          text: preview.body,
+          html: preview.html,
+          label: "Invitation email",
+        },
+        {
+          documentId: doc.id,
+          actor: u.id,
+          sent: "invitation_email_accepted",
+          failed: "invitation_email_failed",
+          details: { invitationId: invitation!.id },
+        },
+      );
       return { ok: true };
     },
   );

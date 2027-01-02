@@ -4,11 +4,8 @@ import { db } from "./db.js";
 import { audit, documents, invitations, user } from "./schema.js";
 import { config, emailEnabled } from "./config.js";
 import { sendSecurityMail } from "./mail.js";
-import {
-  DAILY_EMAILS_USED_UP,
-  maySendSigningEmail,
-} from "./signing-mail-limit.js";
-import { nameInMail } from "./single-line.js";
+import { sendSigningEmail } from "./signing-mail-limit.js";
+import { documentNameInMail, nameInMail } from "./single-line.js";
 import { emailHtml } from "./email-design.js";
 import { signingLinkText } from "./signing-link.js";
 
@@ -25,7 +22,7 @@ export function reminderMail(
   ownerName: string,
 ) {
   const link = signingLinkText(invitation);
-  const text = `Hello ${invitation.name},\n\n${ownerName} is waiting for your signature on “${documentName}”.\n\n${link.text}`;
+  const text = `Hello ${nameInMail(invitation.name, "there")},\n\n${ownerName} is waiting for your signature on “${documentName}”.\n\n${link.text}`;
   return {
     to: invitation.email,
     subject: `Reminder: ${ownerName} is waiting for your signature on ${documentName}`,
@@ -86,31 +83,29 @@ async function claim(
   return claimed;
 }
 
-async function send(
+const historyEntry = (invitation: Invitation) => ({
+  documentId: invitation.documentId,
+  actor: "system:pdf-worker",
+  details: {
+    invitationId: invitation.id,
+    signingOrder: invitation.signingOrder,
+    expiresAt: invitation.expiresAt.toISOString(),
+  },
+});
+
+async function sendExpiryNotice(
   invitation: Invitation,
-  mail: { to: string; subject: string; text: string; html: string },
-  label: string,
-  events: { sent: string; failed: string },
-  allowed: () => Promise<boolean> = async () => true,
+  mail: ReturnType<typeof expiryNoticeMail>,
 ) {
-  let event = events.sent;
+  let event = "expiry_notice_sent";
   try {
-    if (!(await allowed())) throw new Error(DAILY_EMAILS_USED_UP);
-    await sendSecurityMail({ ...mail, label });
+    await sendSecurityMail({ ...mail, label: "Expired link notice" });
   } catch {
-    event = events.failed;
+    event = "expiry_notice_failed";
   }
-  await db.insert(audit).values({
-    id: randomUUID(),
-    documentId: invitation.documentId,
-    actor: "system:pdf-worker",
-    event,
-    details: {
-      invitationId: invitation.id,
-      signingOrder: invitation.signingOrder,
-      expiresAt: invitation.expiresAt.toISOString(),
-    },
-  });
+  await db
+    .insert(audit)
+    .values({ id: randomUUID(), ...historyEntry(invitation), event });
 }
 
 /**
@@ -166,17 +161,22 @@ export async function processSigningReminders(): Promise<void> {
         reminderWindow,
       );
       if (!claimed) continue;
-      await send(
-        claimed,
-        reminderMail(
-          claimed,
-          document.name,
-          nameInMail(owner.name, "The sender"),
-        ),
-        "Signing reminder",
-        { sent: "reminder_sent", failed: "reminder_failed" },
-        () => maySendSigningEmail(owner.id, claimed.email),
-      );
+      await sendSigningEmail(
+        owner.id,
+        {
+          ...reminderMail(
+            claimed,
+            documentNameInMail(document.name),
+            nameInMail(owner.name, "The sender"),
+          ),
+          label: "Signing reminder",
+        },
+        {
+          ...historyEntry(claimed),
+          sent: "reminder_sent",
+          failed: "reminder_failed",
+        },
+      ).catch(() => {}); // The history says that it failed, or an alert does.
     } else {
       const claimed = await claim(
         invitation.id,
@@ -184,11 +184,9 @@ export async function processSigningReminders(): Promise<void> {
         expiredWindow,
       );
       if (!claimed) continue;
-      await send(
+      await sendExpiryNotice(
         claimed,
         expiryNoticeMail(owner, claimed, document.id, document.name),
-        "Expired link notice",
-        { sent: "expiry_notice_sent", failed: "expiry_notice_failed" },
       );
     }
   }

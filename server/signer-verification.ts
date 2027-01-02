@@ -54,6 +54,10 @@ const CODES_PER_REQUEST = { hour: 5, day: 20 };
 // needs one code, or two with its signing record.
 const CODES_PER_MAILBOX = { hour: 20, day: 60 };
 const WRONG_CODES_PER_MAILBOX = { hour: 10, day: 20 };
+// Email codes in a day for all requests of one account, which chooses who can
+// ask for them. Three for each signing email that it may send, and never so few
+// that signers wait because the links went out in another way.
+const codesPerAccount = () => Math.max(600, 3 * config.DAILY_SIGNING_EMAILS);
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
 // Failed authenticator codes allowed per hour, for one request and for one
@@ -179,6 +183,29 @@ async function lockMailboxUsage(tx: VerificationDb, email: string, now: Date) {
       usage.wrongHour >= WRONG_CODES_PER_MAILBOX.hour ||
       usage.wrongDay >= WRONG_CODES_PER_MAILBOX.day,
   };
+}
+/** Call it after lockMailboxUsage: the document, the mailbox, then the account. */
+async function accountCodesUsedUp(
+  tx: VerificationDb,
+  documentId: string,
+  now: Date,
+) {
+  const owner = sql`(select user_id from document where id = ${documentId})`;
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended('papersign:codes:' || ${owner}, 0))`,
+  );
+  const [usage] = await tx
+    .select({ codes: sql<number>`count(*)::int` })
+    .from(signerVerifications)
+    .innerJoin(documents, eq(documents.id, signerVerifications.documentId))
+    .where(
+      and(
+        eq(signerVerifications.method, "email-one-time-code"),
+        gte(signerVerifications.sentAt, new Date(now.getTime() - DAY)),
+        sql`${documents.userId} = ${owner}`,
+      ),
+    );
+  return usage.codes >= codesPerAccount();
 }
 const TOO_MANY_WRONG_CODES =
   "Too many wrong codes were entered for this email address. Try again later.";
@@ -358,6 +385,11 @@ export async function sendVerificationCode(
       fail(429, "Too many email codes were requested. Try again later.");
     // A new code could not be used either.
     if (mailbox.guessesUsedUp) fail(429, TOO_MANY_WRONG_CODES);
+    if (await accountCodesUsedUp(tx, context.documentId, now))
+      fail(
+        429,
+        "The sender's documents used up the email codes for today. Try again tomorrow.",
+      );
     const previous = await browserChallenge(req, context, tx);
     if (previous && !previous.consumedAt)
       await tx
